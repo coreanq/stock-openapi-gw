@@ -777,3 +777,67 @@ test('a confirmed order whose answer cannot be read warns not to resend and exit
     close();
   }
 });
+
+test('the client sends a dollar price with decimals for a US ticker on available, buy, sell and modify; quantities and won prices stay whole numbers', { skip: python ? false : 'python not installed' }, async () => {
+  const s = tossSetup();
+  s.replies.set('GET /api/v1/buying-power', { currency: 'USD', cashBuyingPower: '3500.5' });
+  s.replies.set('GET /api/v1/orders/US-1', {
+    orderId: 'US-1', symbol: 'AAPL', side: 'BUY', orderType: 'LIMIT', timeInForce: 'DAY', status: 'PENDING', price: '185.5', quantity: '3',
+    orderAmount: null, currency: 'USD', orderedAt: '2026-12-15T23:30:00+09:00', canceledAt: null,
+    execution: { filledQuantity: '0', averageFilledPrice: null, filledAmount: null, commission: null, tax: null, filledAt: null, settlementDate: null },
+  });
+  const asked: string[] = [];
+  const posted: string[] = [];
+  const { run, close } = await startClient({
+    fetch: async (req) => {
+      const url = new URL(req.url);
+      asked.push(url.pathname + url.search);
+      if (req.method === 'POST') posted.push(await req.clone().text());
+      return s.app.fetch(req);
+    },
+    request: (path) => s.app.request(path),
+  }, s.dir);
+  try {
+    const available = await run(['available', 'AAPL', 'buy', '185.5'], s.cred);
+    assert.equal(available.code, 0, available.err);
+    assert.ok(asked.includes('/api/orders/available?code=AAPL&side=buy&price=185.5'), asked.join(' | '));
+    assert.equal(JSON.parse(available.out).currency, 'USD');
+
+    const buy = await run(['buy', 'AAPL', '3', '185.5'], s.cred);
+    assert.equal(buy.code, 0, buy.err);
+    assert.deepEqual([JSON.parse(buy.out).preview, JSON.parse(buy.out).order.currency], [true, 'USD']);
+    assert.deepEqual([JSON.parse(posted.at(-1)!).qty, JSON.parse(posted.at(-1)!).price], [3, 185.5]);
+
+    const sell = await run(['sell', 'AAPL', '2', '0.1234'], s.cred);
+    assert.equal(sell.code, 0, sell.err);
+    assert.equal(JSON.parse(posted.at(-1)!).price, 0.1234);
+
+    const modify = await run(['modify', 'US-1', 'AAPL', '3', '186.25'], s.cred);
+    assert.equal(modify.code, 0, modify.err);
+    assert.deepEqual([JSON.parse(posted.at(-1)!).qty, JSON.parse(posted.at(-1)!).price], [3, 186.25]);
+
+    // 원화 가격은 그대로 정수로 보낸다
+    assert.equal((await run(['buy', '005930', '1', '75000'], s.cred)).code, 0);
+    assert.match(posted.at(-1)!, /"price": ?75000[,}]/);
+
+    const before = posted.length;
+    for (const args of [['buy', 'AAPL', '1.5', '185.5'], ['buy', 'AAPL', '3', 'nan'], ['buy', 'AAPL', '3', '1e3'], ['modify', 'US-1', 'AAPL', '3.0', '186.25'], ['cancel', 'US-1', 'AAPL', '1.5']]) {
+      const r = await run(args, s.cred);
+      assert.equal(r.code, 2, args.join(' '));
+      assert.match(r.err, /수량[^\n]*정수/, args.join(' '));
+    }
+    assert.equal(posted.length, before, 'refused before calling the server');
+  } finally {
+    close();
+  }
+});
+
+test('the client help and functions say where a US ticker and a dollar price go', async () => {
+  const { app } = setup();
+  const py = await (await app.request('/stock_openapi_gw.py')).text();
+  const help = py.split('"""')[1];
+  assert.match(help, /stock NVDA[^\n]*usFeatures/);
+  assert.match(help, /buy NVDA 1 185\.5[^\n]*달러/);
+  assert.match(py, /def stock\(code\):\r?\n    """[^\n]*미국 티커/);
+  assert.match(py, /def available\(code, side, price\):\r?\n    """[^\n]*달러/);
+});

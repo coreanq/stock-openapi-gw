@@ -34,9 +34,11 @@ export interface StockInfoResult {
   sales: number | null;
   operatingProfit: number | null;
   netIncome: number | null;
+  /** 통화. 달러 종목의 답에만 "USD" 가 온다 (없으면 원화) */
+  currency?: string;
 }
 
-/** 검색 결과 한 줄. market 은 "코스피" | "코스닥" | "ETF" */
+/** 검색 결과 한 줄. market 은 "코스피" | "코스닥" | "ETF", 미국 종목은 "NASDAQ" | "NYSE" | "AMEX" | "US" */
 export interface ListedStockResult {
   code: string;
   name: string;
@@ -68,6 +70,8 @@ export interface StockProfileResult {
   lastPrice: number | null;
   /** 투자유의 구분 */
   orderWarning: string | null;
+  /** 통화. 달러 종목의 답에만 "USD" 가 온다 (없으면 원화) */
+  currency?: string;
 }
 
 /** 틱·분 차트 한 줄. time 은 YYYYMMDDHHMMSS (한국 시각) */
@@ -99,6 +103,8 @@ export interface StockChartResult {
   rows: Array<IntradayChartRow | DailyChartRow>;
   /** count 를 다 채우지 못하고 쪽수 한도로 멈춤 */
   truncated: boolean;
+  /** 통화. 달러 종목의 답에만 "USD" 가 온다 (없으면 원화) */
+  currency?: string;
 }
 
 /** 호가 한 단계 */
@@ -118,6 +124,8 @@ export interface OrderbookResult {
   bids: OrderbookLevel[];
   totalAskQty: number | null;
   totalBidQty: number | null;
+  /** 통화. 달러 종목의 답에만 "USD" 가 온다 (없으면 원화) */
+  currency?: string;
 }
 
 /** GET /api/index/{code} */
@@ -173,6 +181,8 @@ export interface Holding {
   evalAmount: number | null;
   profit: number | null;
   profitRate: number | null;
+  /** 통화. 달러 값의 답에만 "USD" 가 온다 (없으면 원화) */
+  currency?: string;
 }
 
 /** GET /api/balance */
@@ -181,6 +191,8 @@ export interface BalanceResult {
   holdings: Holding[];
   /** 쪽수 한도로 일부만 가져옴 */
   truncated: boolean;
+  /** 달러 보유분의 합계 (매입·평가·손익, 달러). 달러 보유분이 없으면 오지 않는다 */
+  usdTotals?: { purchase: number | null; evaluation: number | null; profit: number | null };
 }
 
 /** GET /api/orders/available. 요청 값(code, side, price)에 금액(원)·수량 */
@@ -190,6 +202,8 @@ export interface AvailableResult extends AvailableQuery {
   d2Deposit: number | null;
   orderableQty: number | null;
   withdrawable: number | null;
+  /** 통화. 달러 값의 답에만 "USD" 가 온다 (없으면 원화) */
+  currency?: string;
 }
 
 /** 미체결·오늘 체결 한 줄 */
@@ -210,6 +224,8 @@ export interface OrderRow {
   time: string | null;
   /** 정정·취소의 원주문 */
   originalOrderNo: string | null;
+  /** 통화. 달러 값의 답에만 "USD" 가 온다 (없으면 원화) */
+  currency?: string;
 }
 
 /** GET /api/orders/open, GET /api/orders/filled */
@@ -234,6 +250,8 @@ export interface FillRow {
   time: string | null;
   originalOrderNo: string | null;
   exchange: string | null;
+  /** 통화. 달러 값의 답에만 "USD" 가 온다 (없으면 원화) */
+  currency?: string;
 }
 
 /** GET /api/orders/filled?date=YYYYMMDD (오늘이 아닌 날) */
@@ -260,4 +278,6 @@ export interface OrderStatusResult {
   remainingQty: number | null;
   /** 체결 수량이 있을 때만 */
   filledPrice: number | null;
+  /** 통화. 달러 값의 답에만 "USD" 가 온다 (없으면 원화) */
+  currency?: string;
 }

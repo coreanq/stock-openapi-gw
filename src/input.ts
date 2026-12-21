@@ -14,6 +14,23 @@ export function parseCode(raw: string): string {
   return code;
 }
 
+/** 미국 티커: 영문 1~5자, 뒤에 .B 나 -A 같은 꼬리 */
+const TICKER_RE = /^[A-Z]{1,5}([.-][A-Z]{1,2})?$/;
+
+/** 미국 티커 모양인가 (parseSymbol 이 읽은 값에 쓴다) */
+export const isTicker = (code: string) => TICKER_RE.test(code);
+
+/**
+ * 종목: 6자리 종목코드, 또는 us 가 참일 때(그 사용자의 증권사가 그 기능에서 미국 종목을 할 때) 미국 티커.
+ * 티커를 받지 않는 곳은 parseCode 를 그대로 쓴다
+ */
+export function parseSymbol(raw: string, us: boolean): string {
+  if (!us) return parseCode(raw);
+  const code = raw.trim().toUpperCase();
+  if (!CODE_RE.test(code) && !TICKER_RE.test(code)) throw new InputError('종목코드는 6자리(예: 005930)이거나 미국 티커(예: NVDA)여야 합니다.');
+  return code;
+}
+
 /** 한국 날짜 YYYYMMDD */
 export function kstDate(ms: number): string {
   return new Date(ms + 9 * 3600_000).toISOString().slice(0, 10).replace(/-/g, '');
@@ -111,9 +128,31 @@ export interface AvailableQuery {
   price: number;
 }
 
-export function parseAvailable(q: Record<string, string | undefined>): AvailableQuery {
-  const code = parseCode(q.code ?? '');
+/**
+ * 달러 가격: 0 보다 큰 수. 1달러 이상은 소수 둘째 자리까지, 1달러 미만은 넷째 자리까지 (미국 주식의 호가 단위).
+ * 아니면 InputError
+ */
+export function dollarPrice(p: unknown): number {
+  if (typeof p !== 'number' || !Number.isFinite(p) || p <= 0) {
+    throw new InputError('미국 주식의 price 는 0 보다 큰 달러 값(숫자)입니다 (예: 185.5).');
+  }
+  const digits = p >= 1 ? 2 : 4;
+  if (Number(p.toFixed(digits)) !== p) {
+    throw new InputError(p >= 1
+      ? '미국 주식의 달러 가격은 1달러 이상이면 소수 둘째 자리까지입니다 (예: 185.55).'
+      : '미국 주식의 달러 가격은 1달러 미만이면 소수 넷째 자리까지입니다 (예: 0.1234).');
+  }
+  return p;
+}
+
+/** us: 그 사용자의 증권사가 이 기능에서 미국 종목을 하는가. 티커면 price 는 달러 값 (소수) */
+export function parseAvailable(q: Record<string, string | undefined>, us = false): AvailableQuery {
+  const code = parseSymbol(q.code ?? '', us);
   if (q.side !== 'buy' && q.side !== 'sell') throw new InputError("side 는 'buy'(매수) 또는 'sell'(매도) 입니다.");
+  if (isTicker(code)) {
+    const raw = q.price ?? '';
+    return { code, side: q.side, price: dollarPrice(/^\d{1,9}(\.\d+)?$/.test(raw) ? Number(raw) : null) };
+  }
   const p = intParam(q.price, 'price 는 1 이상의 정수(원)입니다.');
   if (p === null || p < 1) throw new InputError('price 는 1 이상의 정수(원)입니다.');
   return { code, side: q.side, price: p };
@@ -131,6 +170,8 @@ export interface OrderInput {
   waitSec: number;
   /** 사용자가 1억원 이상 주문임을 확인했다 (본문 confirmHighValue 가 정확히 true). 토스만 쓰고 키움은 받아서 쓰지 않는다 */
   confirmHighValue: boolean;
+  /** 미국 종목(티커) 주문일 때만 'USD': price 가 달러 값이다. 원화 주문에는 없다 */
+  currency?: 'USD';
 }
 
 export function parseConfirm(v: unknown): boolean {
@@ -163,9 +204,11 @@ export const ORDER_TYPE_INFO: Record<OrderType, { name: string; priced: boolean 
   'best-ioc': { name: '최유리지정가(IOC)', priced: false },
 };
 
-export function parseOrder(body: unknown): OrderInput {
+/** us: 그 사용자의 증권사가 미국 종목 주문을 하는가. 티커면 price 는 달러 값이고 답에 currency 'USD' 가 붙는다 */
+export function parseOrder(body: unknown, us = false): OrderInput {
   const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
-  const code = parseCode(String(b.code ?? ''));
+  const code = parseSymbol(String(b.code ?? ''), us);
+  const usd = isTicker(code);
   const qty = b.qty;
   if (typeof qty !== 'number' || !Number.isInteger(qty) || qty < 1) {
     throw new InputError('qty 는 1 이상의 정수여야 합니다.');
@@ -176,12 +219,14 @@ export function parseOrder(body: unknown): OrderInput {
   }
   const { name, priced } = ORDER_TYPE_INFO[type];
   const p = b.price;
-  if (priced && !isPrice(p)) throw new InputError(`${name}(${type}) 주문에는 price(원, 정수)가 필요합니다.`);
+  if (priced && usd) dollarPrice(p);
+  else if (priced && !isPrice(p)) throw new InputError(`${name}(${type}) 주문에는 price(원, 정수)가 필요합니다.`);
   if (!priced && p !== undefined && p !== null) throw new InputError(`${name}(${type}) 주문에는 price 를 넣지 않습니다.`);
   // confirmHighValue 는 맨 뒤에 읽는다 (예전 칸들의 오류 순서는 그대로)
   return {
     code, qty, type, price: priced ? (p as number) : null, confirm: parseConfirm(b.confirm), waitSec: parseWaitSec(b.waitSec),
     confirmHighValue: parseConfirmHighValue(b.confirmHighValue),
+    ...(usd ? { currency: 'USD' as const } : {}),
   };
 }
 

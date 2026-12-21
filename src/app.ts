@@ -27,7 +27,7 @@ import { guideText } from './guide.ts';
 import { linkTtlMs, validity } from './link-mail.ts';
 import {
   CHART_UNITS, dateParam, INDEX_CHART_PERIODS, InputError, kstDate, parseAvailable, parseChartQuery, parseCode, parseConfirm, parseOrder, parseSearchQuery,
-  STOCK_CHART_PERIODS, type ChartQuery,
+  parseSymbol, STOCK_CHART_PERIODS, type ChartQuery,
 } from './input.ts';
 import type { Mailer } from './mailer.ts';
 import { linkRoutes } from './links.ts';
@@ -402,6 +402,11 @@ export function createApp(deps: Deps) {
     if (Array.isArray(list) && !list.includes(token)) throw new UnsupportedValueError(broker, feature, list);
   };
 
+  /** 그 사용자의 증권사가 이 기능에서 미국 종목(티커)을 받는가 (아니면 티커는 증권사를 부르기 전에 400) */
+  const takesUs = (c: Context<Env>, feature: Feature): boolean => (c.get('broker') as Broker<any>).usFeatures?.includes(feature) ?? false;
+  /** 시세 주소의 종목 */
+  const symbolOf = (c: Context<Env>, feature: Feature): string => parseSymbol(c.req.param('code') ?? '', takesUs(c, feature));
+
   /** 차트 질의를 공개 API 의 어휘로 읽고, 그 증권사 표에 있는 기간·단위인지 본다 */
   const chartQuery = (c: Context<Env>, feature: 'chart' | 'index-chart'): ChartQuery => {
     const periods = feature === 'chart' ? STOCK_CHART_PERIODS : INDEX_CHART_PERIODS;
@@ -414,8 +419,8 @@ export function createApp(deps: Deps) {
     const u = c.get('user');
     const broker = c.get('broker');
     const who = { name: u.name, mode: u.mode, permissions: u.permissions };
-    // 증권사 이름(broker, brokerName)은 me 에 넣지 않는다. 되는 기능만 알린다
-    const brokerInfo = { features: broker.features };
+    // 증권사 이름(broker, brokerName)은 me 에 넣지 않는다. 되는 기능과, 그중 미국 종목(티커)을 받는 기능만 알린다
+    const brokerInfo = { features: broker.features, usFeatures: broker.usFeatures ?? [] };
     // 계좌번호는 증권사에 묻는다. 증권사가 거절해도 me 는 접속 토큰 확인용이라 200 으로 이유와 함께 답한다.
     // me 는 501 로 답하지 않는다: 계좌를 묻는 기능이 없는 증권사면 accounts 는 null
     const refused = c.get('keyRefused');
@@ -442,7 +447,7 @@ export function createApp(deps: Deps) {
   api.get('/stocks/:code', async (c) => {
     const op = opOf(c, 'stock', 'stockInfo');
     requirePermission(c.get('user'), 'info');
-    const code = parseCode(c.req.param('code'));
+    const code = symbolOf(c, 'stock');
     // 응답의 종목명을 배워 둔다 (주문 기록에 쓴다). 현재가·종목 검색·잔고에서만
     return c.json(stockNames.learnFrom(await op(ctx(c), code)));
   });
@@ -450,21 +455,21 @@ export function createApp(deps: Deps) {
   api.get('/stocks/:code/chart', async (c) => {
     const op = opOf(c, 'chart', 'stockChart');
     requirePermission(c.get('user'), 'info');
-    const code = parseCode(c.req.param('code'));
+    const code = symbolOf(c, 'chart');
     return c.json(await op(ctx(c), code, chartQuery(c, 'chart')));
   });
 
   api.get('/stocks/:code/orderbook', async (c) => {
     const op = opOf(c, 'orderbook', 'orderbook');
     requirePermission(c.get('user'), 'info');
-    const code = parseCode(c.req.param('code'));
+    const code = symbolOf(c, 'orderbook');
     return c.json(await op(ctx(c), code));
   });
 
   api.get('/stocks/:code/profile', async (c) => {
     const op = opOf(c, 'profile', 'stockProfile');
     requirePermission(c.get('user'), 'info');
-    const code = parseCode(c.req.param('code'));
+    const code = symbolOf(c, 'profile');
     return c.json(await op(ctx(c), code));
   });
 
@@ -658,7 +663,7 @@ export function createApp(deps: Deps) {
 
   api.get('/orders/available', async (c) => {
     const op = opOf(c, 'available', 'available');
-    const q = parseAvailable(c.req.query());
+    const q = parseAvailable(c.req.query(), takesUs(c, 'available'));
     requirePermission(c.get('user'), q.side);
     return c.json(await op(ctx(c), q));
   });
@@ -667,7 +672,7 @@ export function createApp(deps: Deps) {
     api.post(`/orders/${side}`, async (c) => {
       opOf(c, 'order', 'beginOrder'); // 없으면 미리보기 전에 501
       requirePermission(c.get('user'), side);
-      const order = parseOrder(await c.req.json().catch(() => null));
+      const order = parseOrder(await c.req.json().catch(() => null), takesUs(c, 'order'));
       requireValue(c, 'order', order.type);
       // 미리보기·이중 주문 막기·기록·한 번만 보내기는 증권사와 상관없이 여기서 (증권사는 보내기와 체결 확인만)
       const r = await placeOrder(c.get('broker'), ctx(c), side, order, orderTools, unchangedUser(c), c.get('arrivedAt'));

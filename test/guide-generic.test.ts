@@ -318,7 +318,7 @@ test('the values a broker may return as null or with another meaning are each na
     ['GET /api/stocks/{종목코드}/orderbook:', ['totalAskQty', 'totalBidQty']],
     ['GET /api/index/{001|101}:', ['volume', 'amount', 'rising', 'unchanged', 'falling', 'upperLimit', 'lowerLimit']],
     ['GET /api/index/{001|101}/chart:', ['index-chart', 'volume']],
-    ['GET /api/balance:', ['수수료·세금을 뺀', 'evaluation - purchase', '해외 주식', 'profitRate', 'estimatedAssets', 'sellableQty', '국내 주식']],
+    ['GET /api/balance:', ['수수료·세금을 뺀', 'evaluation - purchase', 'usdTotals', 'currency "USD"', 'profitRate', 'estimatedAssets', 'sellableQty']],
     ['GET /api/orders/available:', ['orderableCash', 'orderableQty']],
     ['GET /api/orders/open', ['증권사 상태 글자', 'name', 'originalOrderNo']],
     ['GET /api/orders/filled?date=', ['주문 하나가 한 줄', 'fillNo', 'orderType', 'exchange', 'totals', '거부한 취소·정정 요청의 기록은 나오지 않']],
@@ -394,4 +394,32 @@ test('the briefing section only reads, and leaves out what features says the bro
   assert.match(briefing, /지난 브리핑의 값이나 짐작한 값으로 채우지 마세요/, 'no stale or guessed values');
   assert.match(briefing, /features 가 true 인 것만[^\n]*false 면 브리핑에 넣지 말고, 물으면 없다고 말하세요/);
   assert.match(briefing, /브리핑에도 계좌번호를 적습니다/);
+});
+
+// ── 미국 종목 (2026-12-21): 증권사 이름 없이 me 의 usFeatures 로 묶어 쓴다 ──────────────
+
+test('US stocks: the guide ties them to usFeatures, the ticker and the currency field, and no longer says domestic stocks only', () => {
+  const us = subOf('미국 종목 (usFeatures)');
+  for (const re of [
+    /me 결과의 usFeatures/, /비어 있으면[^\n]*미국 종목을 받지 않습니다/, /400/, /stock NVDA/, /chart NVDA day/, /search NVDA/,
+    /currency "USD"/, /currency 가 없으면 원/, /환율/, /usdTotals/, /한국 시간/, /미국 거래일/,
+    /수량은 정수/, /소수 둘째 자리/, /넷째 자리/, /가격만 바꿉니다[^\n]*원래 주문 수량/, /index[^\n]*미국 지수/, /확인하지 않았습니다/,
+  ]) assert.match(us, re, String(re));
+  assert.ok(!text.includes('국내 주식만 됩니다'), 'no "domestic stocks only"');
+  const cannot = sectionOf('안 되는 것');
+  assert.match(cannot, /해외주식[^\n]*usFeatures/);
+  assert.doesNotMatch(cannot, /국내 주식만/);
+  const reference = sectionOf('3. 결과 해석');
+  assert.match(reference, /GET \/api\/me\n[^\n]*"usFeatures"/);
+  assert.match(reference, /GET \/api\/stocks\/\{종목코드\}\n/, 'the address no longer says six characters only');
+  assert.match(reference, /미국 종목\(티커\)[^\n]*currency "USD"/);
+});
+
+test('the 2026-12-21 additions say what needs the client again (a dollar price with decimals) and what does not', () => {
+  const [download, server] = sectionOf('최근 추가 (2026-12-21)').split('서버가 하는 일이라 stock_openapi_gw.py 를 다시 받지 않아도 되는 것');
+  assert.ok(server, 'two lists');
+  assert.match(download, /curl -fsSLO https:\/\/gw\.test\/stock_openapi_gw\.py/);
+  assert.match(download, /소수[^\n]*종료 코드 2/);
+  for (const re of [/usFeatures/, /stock, chart, orderbook, profile, search/, /balance/]) assert.match(server, re, String(re));
+  assert.ok(text.indexOf('\n## 최근 추가 (2026-12-21)') < text.indexOf('\n## 최근 추가 (2026-12-15)'), 'newest first');
 });

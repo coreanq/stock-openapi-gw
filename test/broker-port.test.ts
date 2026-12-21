@@ -93,7 +93,7 @@ test('me lists the feature table of the broker but does not name the broker', as
   const r = await get('/api/me');
   assert.equal(r.status, 200);
   const body: any = await r.json();
-  assert.deepEqual(Object.keys(body), ['name', 'mode', 'permissions', 'accounts', 'features']);
+  assert.deepEqual(Object.keys(body), ['name', 'mode', 'permissions', 'accounts', 'features', 'usFeatures']);
   assert.doesNotMatch(JSON.stringify(body), /kiwoom|키움/i);
   assert.equal(body.features.conditions, false);
   assert.deepEqual(body.features.chart, ['minute:1', 'day']);

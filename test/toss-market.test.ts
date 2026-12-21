@@ -242,11 +242,74 @@ test('stockInfo fails as a whole with the Toss error when the stocks call fails,
   assert.deepEqual(calls.map((c) => c.path), [PRICES, STOCKS]);
 });
 
-test('stockInfo refuses a non-KR symbol with a 400 before asking for candles', async () => {
-  const { fake, calls, ops, ctx } = setup();
-  fake.reply(PRICES, { body: example(PRICES, 'usStock') });
+// ── 미국 종목 시세 (달러) ───────────────────────────────
+
+/** 미국 일봉 한 개. 토스 일봉의 시각은 "현지 자정" 이라 오프셋을 받는다 (거래일은 적힌 날짜) */
+const usDaily = (date: string, close: string, offset = '-04:00') => ({
+  timestamp: `${date}T00:00:00${offset}`, openPrice: '184.90', highPrice: '186.20', lowPrice: '184.10', closePrice: close, volume: '51200300', currency: 'USD',
+});
+const US_CANDLES = { result: { candles: [usDaily('2026-03-25', '185.70'), usDaily('2026-03-24', '184.20')], nextBefore: null } };
+
+/** 애플의 현재가(시각을 바꿀 수 있다)·종목 정보·일봉 두 개 */
+function usQuote(fake: FakeToss, timestamp = '2026-03-25T22:30:00.456+09:00', candles: unknown = US_CANDLES) {
+  const prices = example(PRICES, 'usStock');
+  prices.result[0].timestamp = timestamp;
+  fake.reply(PRICES, { body: prices });
   fake.reply(STOCKS, { body: example(STOCKS, 'usStock') });
-  await assert.rejects(ops.stockInfo(ctx(), 'AAPL'), (e: unknown) => e instanceof InputError && e.message.includes('국내'));
+  fake.reply(CANDLES, { body: candles });
+}
+
+// 전일 종가 184.20 (03-24 봉), 185.70 − 184.20 = 1.5, 1.5 / 184.20 = 0.8143… %
+const AAPL_QUOTE = {
+  code: 'AAPL', name: '애플', price: 185.7, change: 1.5, changeRate: 0.81,
+  volume: 51200300, open: 184.9, high: 186.2, low: 184.1, ...STOCK_INFO_NULLS, currency: 'USD',
+};
+
+test('stockInfo answers a US stock in dollars with currency "USD"; a won answer carries no currency', async () => {
+  const { fake, calls, ops, ctx } = setup(kst('2026-03-25T23:00:00'));
+  usQuote(fake);
+  assert.deepEqual(await ops.stockInfo(ctx(), 'AAPL'), AAPL_QUOTE);
+  assert.deepEqual(calls.map((c) => [c.path, c.query]), [
+    [PRICES, { symbols: 'AAPL' }], [STOCKS, { symbols: 'AAPL' }], [CANDLES, { symbol: 'AAPL', interval: '1d', count: '2' }],
+  ]);
+  quote(fake);
+  fake.reply(CANDLES, { body: example(CANDLES, 'dailyCandles') });
+  assert.equal('currency' in (await ops.stockInfo(ctx(), '005930')), false);
+});
+
+test('a US price stamped after Korean midnight still belongs to that US trading day', async () => {
+  // 03-26 02:00 KST = 미국 03-25 정규장. 한국 날짜로 고르면 03-25 봉(오늘 봉)을 전일 종가로 잘못 쓴다
+  const { fake, ops, ctx } = setup(kst('2026-03-26T02:00:00'));
+  usQuote(fake, '2026-03-26T02:00:00.000+09:00');
+  assert.deepEqual(await ops.stockInfo(ctx(), 'AAPL'), AAPL_QUOTE);
+});
+
+test('a US daily candle\'s trading day is the date written in it, whatever offset it carries', async () => {
+  const { fake, ops, ctx } = setup(kst('2026-03-25T23:00:00'));
+  usQuote(fake, undefined, { result: { candles: [usDaily('2026-03-25', '185.70', '+09:00'), usDaily('2026-03-24', '184.20', '+09:00')], nextBefore: null } });
+  assert.deepEqual(await ops.stockInfo(ctx(), 'AAPL'), AAPL_QUOTE);
+});
+
+test('a US price from the next trading day (the Korean-daytime session) is compared with the newest candle, and today\'s values are null', async () => {
+  // 03-26 09:30 KST 는 미국 03-26 거래일의 데이마켓. 최신 봉은 아직 03-25 → 전일 종가 185.70
+  const { fake, ops, ctx } = setup(kst('2026-03-26T09:31:00'));
+  const prices = example(PRICES, 'usStock');
+  Object.assign(prices.result[0], { timestamp: '2026-03-26T09:30:00.000+09:00', lastPrice: '186.20' });
+  fake.reply(PRICES, { body: prices });
+  fake.reply(STOCKS, { body: example(STOCKS, 'usStock') });
+  fake.reply(CANDLES, { body: US_CANDLES });
+  assert.deepEqual(await ops.stockInfo(ctx(), 'AAPL'), {
+    ...AAPL_QUOTE, price: 186.2, change: 0.5, changeRate: 0.27, volume: null, open: null, high: null, low: null,
+  });
+});
+
+test('stockInfo refuses a currency that is neither won nor dollar with a 400 before asking for candles', async () => {
+  const { fake, calls, ops, ctx } = setup();
+  const prices = example(PRICES, 'usStock');
+  prices.result[0].currency = 'JPY';
+  fake.reply(PRICES, { body: prices });
+  fake.reply(STOCKS, { body: example(STOCKS, 'usStock') });
+  await assert.rejects(ops.stockInfo(ctx(), 'AAPL'), (e: unknown) => e instanceof InputError && e.message.includes('JPY'));
   assert.deepEqual(calls.map((c) => c.path), [PRICES, STOCKS]);
 });
 
@@ -280,11 +343,27 @@ test('searchStocks downloads the KOSPI and KOSDAQ lists and matches like Kiwoom'
   assert.deepEqual(calls, [
     { group: 'STOCK_ALL', method: 'GET', path: STOCKS_ALL, query: { market: 'KOSPI' } },
     { group: 'STOCK_ALL', method: 'GET', path: STOCKS_ALL, query: { market: 'KOSDAQ' } },
+    // 티커처럼 생긴 검색어는 미국 종목인지 한 번 물어본다 (답이 없으면 국내 결과만)
+    { group: 'STOCK', method: 'GET', path: STOCKS, query: { symbols: 'KODEX' } },
   ]);
   assert.deepEqual((await ops.searchStocks(ctx(), '삼성')).items, [{ code: '005930', name: '삼성전자', market: '코스피' }]);
   assert.deepEqual((await ops.searchStocks(ctx(), '247540')).items, [{ code: '247540', name: '에코프로비엠', market: '코스닥' }]);
   assert.deepEqual((await ops.searchStocks(ctx(), '2475')).items, [], 'a code matches only whole, as in Kiwoom');
-  assert.equal(calls.length, 2, 'later searches the same day use the cached list');
+  assert.equal(calls.length, 3, 'later searches the same day use the cached list, and a Korean word or a number asks nothing more');
+});
+
+test('searchStocks finds a US stock by its ticker with one /stocks call, first in the list, and a failed lookup leaves the Korean results', async () => {
+  const { fake, calls, ops, ctx } = setup();
+  lists(fake);
+  fake.reply(STOCKS, { body: example(STOCKS, 'usStock') });
+  assert.deepEqual(await ops.searchStocks(ctx(), 'aapl'), { query: 'aapl', items: [{ code: 'AAPL', name: '애플', market: 'NASDAQ' }], truncated: false });
+  assert.deepEqual(calls.at(-1), { group: 'STOCK', method: 'GET', path: STOCKS, query: { symbols: 'AAPL' } });
+  // 국내 종목이 답으로 오면 (원화) 미국 종목으로 넣지 않는다
+  fake.reply(STOCKS, { body: example(STOCKS, 'krxStock') });
+  assert.deepEqual((await ops.searchStocks(ctx(), 'abc')).items, []);
+  // 토스가 실패해도 국내 검색은 그대로
+  fake.reply(STOCKS, { status: 500, body: sharedExample('InternalErrorStock') });
+  assert.deepEqual((await ops.searchStocks(ctx(), 'KODEX')).items, [{ code: '069500', name: 'KODEX 200', market: 'ETF' }]);
 });
 
 test('searchStocks puts an exact name first and returns at most 20 with truncated', async () => {
@@ -335,7 +414,7 @@ test('concurrent first searches of one user share one download', async () => {
   const [a, b] = await Promise.all([ops.searchStocks(ctx(), '삼성'), ops.searchStocks(ctx(), 'KODEX')]);
   assert.equal(a.items[0].code, '005930');
   assert.equal(b.items[0].code, '069500');
-  assert.equal(calls.length, 2);
+  assert.equal(calls.filter((c) => c.path === STOCKS_ALL).length, 2);
 });
 
 test('a failed download is not cached, and one that lands after dropUser is not kept', async () => {
@@ -382,11 +461,13 @@ test('stockProfile puts the halt flags nowhere, reads KOSDAQ, and an unknown mar
   assert.deepEqual(await ops.stockProfile(ctx(), '123456'), { code: '123456', name: '어떤종목', market: null, listedDate: '20010203', ...PROFILE_NULLS });
 });
 
-test('stockProfile answers 400 for an empty answer and for a non-KR symbol', async () => {
+test('stockProfile answers 400 for an empty answer, and a US stock with its market and currency "USD"', async () => {
   const { fake, ops, ctx } = setup();
   fake.reply(STOCKS, { body: { result: [] } }, { body: example(STOCKS, 'usStock') });
   await assert.rejects(ops.stockProfile(ctx(), '999999'), (e: unknown) => e instanceof InputError && e.message.includes('999999'));
-  await assert.rejects(ops.stockProfile(ctx(), 'AAPL'), (e: unknown) => e instanceof InputError && e.message.includes('국내'));
+  assert.deepEqual(await ops.stockProfile(ctx(), 'AAPL'), {
+    code: 'AAPL', name: '애플', market: 'NASDAQ', listedDate: '19801212', ...PROFILE_NULLS, currency: 'USD',
+  });
 });
 
 // ── 호가 ─────────────────────────────────────────────
@@ -413,10 +494,19 @@ test('orderbook drops levels without a price, keeps 10 per side, and a null time
   assert.deepEqual(r.bids, [{ price: 72000, qty: null }]);
 });
 
-test('orderbook refuses a non-KR symbol with a 400', async () => {
+test('orderbook answers a US stock with decimal prices, the Korean time and currency "USD"; another currency is a 400', async () => {
   const { fake, ops, ctx } = setup();
   fake.reply(ORDERBOOK, { body: example(ORDERBOOK, 'usStock') });
-  await assert.rejects(ops.orderbook(ctx(), 'AAPL'), (e: unknown) => e instanceof InputError && e.message.includes('국내'));
+  assert.deepEqual(await ops.orderbook(ctx(), 'AAPL'), {
+    code: 'AAPL', time: '223000',
+    asks: [{ price: 185.7, qty: 410 }, { price: 185.75, qty: 250 }],
+    bids: [{ price: 185.65, qty: 180 }, { price: 185.6, qty: 320 }],
+    totalAskQty: null, totalBidQty: null, currency: 'USD',
+  });
+  const other = example(ORDERBOOK, 'usStock');
+  other.result.currency = 'JPY';
+  fake.reply(ORDERBOOK, { body: other });
+  await assert.rejects(ops.orderbook(ctx(), 'AAPL'), (e: unknown) => e instanceof InputError && e.message.includes('JPY'));
 });
 
 // ── 차트 ─────────────────────────────────────────────
@@ -521,10 +611,30 @@ test('stockChart stops when nextBefore does not move (the same page would come a
   assert.equal(r.truncated, true);
 });
 
-test('stockChart refuses non-KRW candles with a 400, and an unreadable timestamp is an unreadable answer', async () => {
+test('stockChart answers US candles in dollars: the day is the date written in the candle, minutes are Korean time, currency "USD"', async () => {
   const { fake, ops, ctx } = setup();
-  fake.reply(CANDLES, { body: { result: { candles: [{ ...dailyCandle('2026-03-25', '185.7'), currency: 'USD' }], nextBefore: null } } });
-  await assert.rejects(ops.stockChart(ctx(), 'AAPL', day(1, '20260325')), (e: unknown) => e instanceof InputError && e.message.includes('국내'));
+  fake.reply(CANDLES, { body: US_CANDLES });
+  const daily = await ops.stockChart(ctx(), 'AAPL', day(2, null));
+  assert.deepEqual(daily, {
+    code: 'AAPL', period: 'day', unit: null, truncated: false, currency: 'USD',
+    rows: [
+      { date: '20260325', open: 184.9, high: 186.2, low: 184.1, close: 185.7, volume: 51200300, amount: null },
+      { date: '20260324', open: 184.9, high: 186.2, low: 184.1, close: 184.2, volume: 51200300, amount: null },
+    ],
+  });
+  // 1분봉의 timestamp 는 봉 끝 시각: 22:31 KST 에 끝난 봉은 22:30 에 시작
+  fake.reply(CANDLES, { body: { result: { candles: [{ ...usDaily('2026-03-25', '185.70'), timestamp: '2026-03-25T22:31:00+09:00' }], nextBefore: null } } });
+  const minute = await ops.stockChart(ctx(), 'AAPL', { period: 'minute', unit: 1, count: 1, date: null });
+  assert.equal(minute.currency, 'USD');
+  assert.equal((minute.rows[0] as { time: string }).time, '20260325223000');
+});
+
+test('stockChart refuses a currency it does not handle and candles of two currencies, and an unreadable timestamp is an unreadable answer', async () => {
+  const { fake, ops, ctx } = setup();
+  fake.reply(CANDLES, { body: { result: { candles: [{ ...dailyCandle('2026-03-25', '185.7'), currency: 'JPY' }], nextBefore: null } } });
+  await assert.rejects(ops.stockChart(ctx(), 'AAPL', day(1, '20260325')), (e: unknown) => e instanceof InputError && e.message.includes('JPY'));
+  fake.reply(CANDLES, { body: { result: { candles: [usDaily('2026-03-25', '185.70'), dailyCandle('2026-03-24', '72000')], nextBefore: null } } });
+  await assert.rejects(ops.stockChart(ctx(), 'AAPL', day(2, null)), (e: unknown) => e instanceof TossError && e.message === '토스 응답을 읽지 못했습니다 (HTTP 200)');
   fake.reply(CANDLES, { body: { result: { candles: [{ ...dailyCandle('2026-03-25', '1'), timestamp: 'yesterday' }], nextBefore: null } } });
   await assert.rejects(ops.stockChart(ctx(), '005930', day(1, '20260325')), (e: unknown) => e instanceof TossError && e.message === '토스 응답을 읽지 못했습니다 (HTTP 200)');
 });

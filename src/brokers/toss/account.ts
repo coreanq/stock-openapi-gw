@@ -3,10 +3,11 @@
  * 주문 상태(orders/{orderId}). 모두 조회만 하고 X-Tossinvest-Account 헤더를 싣는다.
  * 결과 모양은 src/brokers/results.ts (키움과 같은 모양). 토스가 같은 뜻으로 주지 않는 값은 null 이고 지어내지 않는다.
  * 계산해 넣는 값은 남은 수량(remainingQty) 하나뿐이다 (statusOf, refineRemaining, listedRemaining).
- * 국내 종목만: 보유 종목은 marketCountry KR 이면서 원화(KRW)인 줄, 주문은 원화(KRW) 주문만 남긴다 (바꾸지 않고 뺀다).
+ * 국내(원화)와 미국(달러)만: 보유 종목은 marketCountry KR 이면서 KRW 이거나 US 이면서 USD 인 줄, 주문은 원화·달러 주문만 남긴다
+ * (바꾸지 않고 뺀다). 달러인 줄에는 currency: "USD" 를 붙인다 (원화 줄에는 붙이지 않는다).
  */
 
-import { InputError, type AvailableQuery } from '../../input.ts';
+import { InputError, isTicker, type AvailableQuery } from '../../input.ts';
 import type {
   AvailableResult, BalanceResult, FillRow, FillsOnResult, Holding, OrderListResult, OrderRow, OrderStatusResult, OrderStatusWord,
 } from '../results.ts';
@@ -42,8 +43,14 @@ const sideOf = (v: unknown) => (v === 'BUY' ? 'buy' : v === 'SELL' ? 'sell' : nu
 
 // ── 잔고 ─────────────────────────────────────────────
 
-/** 국내 주식 줄: 시장 국가 KR 이면서 원화 */
-const domestic = (h: Row) => h.marketCountry === 'KR' && h.currency === 'KRW';
+/** 다루는 보유 줄: 국내(KR, 원화) 또는 미국(US, 달러) */
+const handledHolding = (h: Row) => (h.marketCountry === 'KR' && h.currency === 'KRW') || (h.marketCountry === 'US' && h.currency === 'USD');
+
+/** 달러인 줄에만 붙이는 칸 */
+const usdOf = (row: Row) => (row.currency === 'USD' ? { currency: 'USD' } : {});
+
+/** 다루는 주문: 원화 또는 달러 */
+const handledOrder = (o: Row) => o.currency === 'KRW' || o.currency === 'USD';
 
 /**
  * 보유 종목 한 줄. 평가금액은 수수료·세금 전, 손익·수익률은 공제 후 (키움 kt00018 의 평가손익·수익률을 공제 후 값으로 본다).
@@ -62,21 +69,25 @@ function holding(h: Row): Holding {
     evalAmount: decimal(value.amount),
     profit: decimal(pl.amountAfterCost),
     profitRate: percent(pl.rateAfterCost),
+    ...usdOf(h),
   };
 }
 
 /**
- * 잔고 (holdings, 한 번에 전부). 합계는 국내(krw) 값. 합계 손익률은 토스가 전체 자산을 환율로 원화 환산해 주는 값이라,
- * 뺀 줄이 없고 달러 합계도 없을 때만 (국내 종목만일 때만) 쓰고 아니면 null. 추정예탁자산은 토스에 없어 null
+ * 잔고 (holdings, 한 번에 전부). totals 는 국내(krw) 값이고, 달러 합계가 있으면 usdTotals 에 따로 준다 (환율로 합치지 않는다).
+ * 합계 손익률은 토스가 전체 자산을 환율로 원화 환산해 주는 값이라, 뺀 줄이 없고 달러 합계도 없을 때만 (국내 종목만일 때만) 쓰고
+ * 아니면 null. 추정예탁자산은 토스에 없어 null
  */
 export async function balance(ctx: Ctx): Promise<BalanceResult> {
   const r = asRow(await get(ctx, 'ASSET', HOLDINGS));
   if (!Array.isArray(r.items)) throw unreadable(200);
   const items = r.items.map(asRow);
-  const kept = items.filter(domestic);
+  const kept = items.filter(handledHolding);
   const krw = (v: unknown) => decimal(asRow(v).krw);
+  const usd = (v: unknown) => decimal(asRow(v).usd);
   const pl = asRow(r.profitLoss);
-  const onlyDomestic = kept.length === items.length && (asRow(r.totalPurchaseAmount).usd ?? null) === null;
+  const hasUsd = (asRow(r.totalPurchaseAmount).usd ?? null) !== null;
+  const onlyDomestic = kept.length === items.length && !hasUsd && kept.every((h) => h.currency === 'KRW');
   return {
     totals: {
       purchase: krw(r.totalPurchaseAmount),
@@ -85,6 +96,7 @@ export async function balance(ctx: Ctx): Promise<BalanceResult> {
       profitRate: onlyDomestic ? percent(pl.rateAfterCost) : null,
       estimatedAssets: null,
     },
+    ...(hasUsd ? { usdTotals: { purchase: usd(r.totalPurchaseAmount), evaluation: usd(asRow(r.marketValue).amount), profit: usd(pl.amountAfterCost) } } : {}),
     holdings: kept.map(holding),
     truncated: false,
   };
@@ -93,23 +105,26 @@ export async function balance(ctx: Ctx): Promise<BalanceResult> {
 // ── 주문가능금액 ─────────────────────────────────────────
 
 /**
- * 매수: 원화 매수 가능 금액(buying-power, 현금 기준). 원화가 아닌 답은 읽지 않는다.
+ * 매수: 매수 가능 금액(buying-power, 현금 기준). 6자리 종목코드면 원화, 미국 티커면 달러를 묻고, 물은 통화가 아닌 답은 읽지 않는다.
+ * 미국 티커의 답에는 currency: "USD" 를 붙인다.
  * 매도: 그 종목의 판매 가능 수량(sellable-quantity). 토스에 없는 칸은 null.
  * 답의 그 값 하나가 없거나 숫자로 읽히지 않으면 읽지 못한 답이다 (다른 조회와 같이 던진다).
  * 매수 orderableQty 는 null: 키움 값(증거금 100% 주문가능수량)은 키움이 따로 계산한 수량이라 현금 ÷ 가격과 같다고 할 수 없다
  */
 export async function available(ctx: Ctx, q: AvailableQuery): Promise<AvailableResult> {
   const none = { orderableCash: null, deposit: null, d2Deposit: null, orderableQty: null, withdrawable: null };
+  const currency = isTicker(q.code) ? 'USD' : 'KRW';
+  const mark = usdOf({ currency });
   if (q.side === 'buy') {
-    const r = asRow(await get(ctx, 'ORDER_INFO', BUYING_POWER, { currency: 'KRW' }));
+    const r = asRow(await get(ctx, 'ORDER_INFO', BUYING_POWER, { currency }));
     const cash = decimal(r.cashBuyingPower);
-    if (r.currency !== 'KRW' || cash === null) throw unreadable(200);
-    return { ...q, ...none, orderableCash: cash };
+    if (r.currency !== currency || cash === null) throw unreadable(200);
+    return { ...q, ...none, orderableCash: cash, ...mark };
   }
   const r = asRow(await get(ctx, 'ORDER_INFO', SELLABLE, { symbol: q.code }));
   const qty = decimal(r.sellableQuantity);
   if (qty === null) throw unreadable(200);
-  return { ...q, ...none, orderableQty: qty };
+  return { ...q, ...none, orderableQty: qty, ...mark };
 }
 
 // ── 주문 상태 ─────────────────────────────────────────
@@ -207,14 +222,14 @@ export async function refineRemaining(ctx: Ctx, orderId: string, code: string, s
   } catch {
     return state;
   }
-  if (fresh.symbol !== code || fresh.currency !== 'KRW') return state;
+  if (fresh.symbol !== code || !handledOrder(fresh)) return state;
   const s = statusOf(fresh);
   return s.brokerStatus === PARTIAL ? { ...s, remainingQty: partialRemaining(s, false) } : s;
 }
 
 /**
  * 주문 하나 (orders/{orderId}). orderNo 는 parseOrderId, code 는 parseCode 로 읽은 값.
- * 토스가 자기 오류 모양으로 404 를 답하거나, 종목이 code 와 다르거나, 원화 주문이 아니면 notFound. 그 밖의 오류는 그대로 던진다.
+ * 토스가 자기 오류 모양으로 404 를 답하거나, 종목이 code 와 다르거나, 원화·달러 주문이 아니면 notFound. 그 밖의 오류는 그대로 던진다.
  * 부분 체결이면 진행 중 목록을 한 번 더 보고, 거기 없으면 주문을 한 번 더 읽는다 (refineRemaining)
  */
 export async function orderStatus(ctx: Ctx, orderNo: string, code: string): Promise<OrderStatusResult> {
@@ -230,8 +245,8 @@ export async function orderStatus(ctx: Ctx, orderNo: string, code: string): Prom
   }
   const o = asRow(found);
   if (typeof o.symbol !== 'string') throw unreadable(200);
-  if (o.symbol !== code || o.currency !== 'KRW') return notFound;
-  return { orderNo, code, ...(await refineRemaining(ctx, orderNo, code, statusOf(o))) };
+  if (o.symbol !== code || !handledOrder(o)) return notFound;
+  return { orderNo, code, ...(await refineRemaining(ctx, orderNo, code, statusOf(o))), ...usdOf(o) };
 }
 
 // ── 주문 목록 ─────────────────────────────────────────
@@ -260,8 +275,6 @@ async function orderPages(ctx: Ctx, query: Record<string, string>): Promise<{ or
   }
   return { orders, truncated: true };
 }
-
-const won = (o: Row) => o.currency === 'KRW';
 
 /** 줄이 온 목록: 진행 중(status=OPEN) 또는 끝난(status=CLOSED) */
 type Source = 'open' | 'closed';
@@ -292,13 +305,14 @@ function orderRow(o: Row, source: Source): OrderRow {
     remainingQty: listedRemaining(s, source),
     time: kstTime(o.orderedAt),
     originalOrderNo: null,
+    ...usdOf(o),
   };
 }
 
-/** 미체결 전체 (status=OPEN), 원화 주문만. 토스가 준 차례 그대로 */
+/** 미체결 전체 (status=OPEN), 원화·달러 주문만. 토스가 준 차례 그대로 */
 export async function openOrders(ctx: Ctx): Promise<OrderListResult> {
   const { orders, truncated } = await orderPages(ctx, { status: 'OPEN' });
-  return { orders: orders.filter(won).map((o) => orderRow(o, 'open')), truncated };
+  return { orders: orders.filter(handledOrder).map((o) => orderRow(o, 'open')), truncated };
 }
 
 /** YYYYMMDD → YYYY-MM-DD */
@@ -307,8 +321,8 @@ const dashed = (d: string) => `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)
 /** 거부된 취소·정정 요청의 기록 (원주문과 별도 레코드, 원주문은 이전 상태로 돌아간다): 체결이 적혀 있어도 체결로 세지 않는다 */
 const REFUSED_REQUEST: ReadonlySet<unknown> = new Set(['CANCEL_REJECTED', 'REPLACE_REJECTED']);
 
-/** 체결로 세는 줄: 원화 주문이고, 거부된 취소·정정 기록이 아니고, 체결 수량이 있다 */
-const hasFill = (o: Row) => won(o) && !REFUSED_REQUEST.has(o.status) && (decimal(asRow(o.execution).filledQuantity) ?? 0) > 0;
+/** 체결로 세는 줄: 원화·달러 주문이고, 거부된 취소·정정 기록이 아니고, 체결 수량이 있다 */
+const hasFill = (o: Row) => handledOrder(o) && !REFUSED_REQUEST.has(o.status) && (decimal(asRow(o.execution).filledQuantity) ?? 0) > 0;
 
 /**
  * 그날(date, YYYYMMDD, 주문 시각 orderedAt 의 한국 날짜) 체결이 있는 주문. 끝난 주문(CLOSED)에, date 가 오늘(today)이면
@@ -372,6 +386,7 @@ export async function fillsOn(ctx: Ctx, date: string, today: string): Promise<Fi
         time: kstTime(asRow(o.execution).filledAt),
         originalOrderNo: null,
         exchange: null,
+        ...usdOf(o),
       };
     }),
     truncated,

@@ -7,7 +7,9 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { InputError, isPrice, parseCode, parseConfirm, parseConfirmHighValue, type AmendAction, type OrderInput } from '../../input.ts';
+import {
+  dollarPrice, InputError, isPrice, isTicker, parseConfirm, parseConfirmHighValue, parseSymbol, type AmendAction, type OrderInput,
+} from '../../input.ts';
 import type { OrderSession } from '../ops.ts';
 import type { PreparedOrder } from '../../orders.ts';
 import { orderStatus, parseOrderId } from './account.ts';
@@ -142,22 +144,27 @@ export function beginOrder(ctx: Ctx, side: 'buy' | 'sell', order: OrderInput, ti
  * 보내기 전에 막는 것 (400, 아무것도 보내지 않음): 주문이 없거나 다른 종목, 거부된 취소·정정 요청 기록의 번호,
  * 끝난 주문, 남은 수량과 다른 취소 qty (토스는 남은 수량 전부만 취소한다),
  * 체결 수량이 정확히 0 이 아니거나(읽지 못함 포함) 부분 체결 상태인 주문의 정정 (토스 정정 quantity 가 정정 후 주문 수량인지 남은 수량인지 명세로 정해지지 않아서).
+ * 미국 종목(티커)의 정정은 가격만 바꾼다 (토스가 수량을 받지 않는다): price 는 달러 값, qty 는 원래 주문 수량과 같아야 하고 토스에는 보내지 않는다.
  * send 는 POST 한 번이고 토스가 주는 새 주문번호(취소·정정 요청의 번호)를 기록하고 원래 번호와 함께 답한다. 새 번호는 조회하지 않는다
  */
 export async function amendOrder(ctx: Ctx, action: AmendAction, raw: unknown): Promise<PreparedOrder> {
   const b = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const orderNo = parseOrderId(String(b.orderNo ?? ''));
-  const code = parseCode(String(b.code ?? ''));
+  const code = parseSymbol(String(b.code ?? ''), true);
+  const usd = isTicker(code);
   let qty: number;
   let price: number | null = null;
   let confirmHighValue = false;
   if (action === 'modify') {
     if (typeof b.qty !== 'number' || !Number.isInteger(b.qty) || b.qty < 1) {
-      throw new InputError('정정(modify)에는 qty(정정 후 주문 수량, 1 이상의 정수)가 필요합니다. 토스증권은 국내 주식 정정에 수량을 꼭 받습니다.');
+      throw new InputError(usd
+        ? '정정(modify)에는 qty(1 이상의 정수)가 필요합니다. 미국 주식은 가격만 정정하니 qty 에는 원래 주문 수량을 그대로 넣으세요.'
+        : '정정(modify)에는 qty(정정 후 주문 수량, 1 이상의 정수)가 필요합니다. 토스증권은 국내 주식 정정에 수량을 꼭 받습니다.');
     }
-    if (!isPrice(b.price)) throw new InputError('정정(modify)에는 새 가격 price(원, 정수)가 필요합니다.');
+    if (usd) dollarPrice(b.price);
+    else if (!isPrice(b.price)) throw new InputError('정정(modify)에는 새 가격 price(원, 정수)가 필요합니다.');
     qty = b.qty;
-    price = b.price;
+    price = b.price as number;
     confirmHighValue = parseConfirmHighValue(b.confirmHighValue);
   } else {
     const q = b.qty ?? 0;
@@ -171,6 +178,8 @@ export async function amendOrder(ctx: Ctx, action: AmendAction, raw: unknown): P
 
   const word = action === 'cancel' ? '취소' : '정정';
   const t = await orderStatus(ctx, orderNo, code);
+  // 티커의 주문은 달러, 6자리 코드의 주문은 원화여야 한다 (가격을 어느 돈으로 읽었는지와 맞지 않으면 보내지 않는다)
+  if (t.status !== 'notFound' && usd !== (t.currency === 'USD')) throw unreadable(200);
   if (t.status === 'notFound') {
     throw new InputError(`토스증권에서 종목 ${code} 의 주문 ${orderNo} 을(를) 찾지 못했습니다. 주문번호와 종목코드를 orders 로 확인하세요. 아무것도 보내지 않았습니다.`);
   }
@@ -193,14 +202,21 @@ export async function amendOrder(ctx: Ctx, action: AmendAction, raw: unknown): P
     throw new InputError('토스증권에서는 일부 체결된 주문(또는 체결 수량을 확인하지 못한 주문)을 중계 서버로 정정할 수 없습니다. '
       + '남은 수량을 취소한 뒤 새로 주문하세요. 아무것도 보내지 않았습니다.');
   }
+  if (action === 'modify' && usd && qty !== t.orderQty) {
+    const original = t.orderQty === null ? '원래 주문 수량을 확인하지 못했습니다' : `원래 주문 수량 ${t.orderQty}주`;
+    throw new InputError(`미국 주식 주문은 가격만 정정할 수 있고 수량은 바꾸지 못합니다. qty 에는 원래 주문 수량을 그대로 넣으세요 (${original}). `
+      + '수량을 바꾸려면 취소한 뒤 새로 주문하세요. 아무것도 보내지 않았습니다.');
+  }
 
   const target = {
     status: t.status, brokerStatus: t.brokerStatus, orderQty: t.orderQty, filledQty: t.filledQty, remainingQty: t.remainingQty, filledPrice: t.filledPrice,
   };
-  const summary = { action, orderNo, code, qty, price, mode: ctx.user.mode, target };
+  const summary = { action, orderNo, code, qty, price, mode: ctx.user.mode, target, ...(usd ? { currency: 'USD' } : {}) };
   const what = action === 'cancel'
     ? `남은 수량 전부(${t.remainingQty === null ? '수량을 확인하지 못함' : `${t.remainingQty}주`})를 취소합니다.`
-    : `지정가 ${price}원, 정정 후 주문 수량 ${qty}주로 정정합니다.`;
+    : usd
+      ? `지정가 ${price}달러로 정정합니다. 수량은 바꾸지 않습니다 (${qty}주 그대로).`
+      : `지정가 ${price}원, 정정 후 주문 수량 ${qty}주로 정정합니다.`;
   return {
     summary,
     preview: () => ({
@@ -213,7 +229,7 @@ export async function amendOrder(ctx: Ctx, action: AmendAction, raw: unknown): P
     send: async () => {
       const body = action === 'cancel'
         ? {}
-        : { orderType: 'LIMIT', quantity: String(qty), price: String(price), ...(confirmHighValue ? { confirmHighValueOrder: true } : {}) };
+        : { orderType: 'LIMIT', ...(usd ? {} : { quantity: String(qty) }), price: String(price), ...(confirmHighValue ? { confirmHighValueOrder: true } : {}) };
       const id = await post(ctx, `${ORDERS}/${orderNo}/${action}`, body, action === 'modify' && !confirmHighValue, action);
       // 취소: 새 번호는 취소 요청의 번호라 결과는 원래 주문번호로 본다.
       // 정정: 받아들여지면 원래 주문은 REPLACED 가 되고 새 번호가 살아 있는 주문이다 (거부되면 원래 주문은 이전 상태로 돌아간다)

@@ -40,7 +40,7 @@ test('GET /api/me returns the caller\'s name, mode, permissions and account numb
   fake.reply('/api/dostk/acnt', { body: { return_code: 0, return_msg: '', acctNo: '5012345678' } });
   const r = await get('/api/me');
   assert.equal(r.status, 200);
-  assert.deepEqual(await r.json(), { name: '홍길동', mode: 'mock', permissions: ['info'], accounts: ['5012345678'], features });
+  assert.deepEqual(await r.json(), { name: '홍길동', mode: 'mock', permissions: ['info'], accounts: ['5012345678'], features, usFeatures: [] });
   const sent = fake.apiCalls()[0];
   assert.equal(sent.headers['api-id'], 'ka00001');
   assert.deepEqual(sent.body, {});
@@ -131,6 +131,22 @@ test('bad stock code is 400 without calling Kiwoom', async () => {
   const { get, fake } = setup(['info']);
   assert.equal((await get('/api/stocks/5930')).status, 400);
   assert.equal(fake.calls.length, 0);
+});
+
+test('a US ticker is a 400 without calling Kiwoom, and me says no feature takes one', async () => {
+  const { get, post, fake } = setup(['info', 'buy']);
+  const buy = await post('/api/orders/buy', { code: 'NVDA', qty: 1, type: 'limit', price: 185.5, confirm: true });
+  assert.equal(buy.status, 400);
+  assert.equal(((await buy.json()) as { error: string }).error, '종목코드는 6자리여야 합니다 (예: 005930).');
+  assert.equal((await get('/api/orders/available?side=buy&code=NVDA&price=185')).status, 400);
+  for (const path of ['/api/stocks/NVDA', '/api/stocks/NVDA/chart', '/api/stocks/NVDA/orderbook', '/api/stocks/NVDA/profile']) {
+    const r = await get(path);
+    assert.equal(r.status, 400, path);
+    assert.equal(((await r.json()) as { error: string }).error, '종목코드는 6자리여야 합니다 (예: 005930).', path);
+  }
+  assert.equal(fake.calls.length, 0);
+  fake.reply('/api/dostk/acnt', { body: { return_code: 0, return_msg: '', acctNo: '5012345678' } });
+  assert.deepEqual(((await (await get('/api/me')).json()) as { usFeatures: unknown }).usFeatures, []);
 });
 
 test('balance follows continuation pages and normalizes holdings', async () => {

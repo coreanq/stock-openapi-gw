@@ -6,7 +6,7 @@
  */
 
 import { AuthError } from '../../auth.ts';
-import { kstDate, parseCode } from '../../input.ts';
+import { kstDate, parseSymbol } from '../../input.ts';
 import { sha256 } from '../../store.ts';
 import { FEATURES, type Feature, type FeatureTable } from '../features.ts';
 import type { Broker, OpCtx } from '../types.ts';
@@ -63,6 +63,9 @@ const TOSS_FEATURES: FeatureTable = {
   amend: true,
 };
 
+/** 미국 종목(티커)을 받는 기능. 지수는 국내만 */
+const TOSS_US_FEATURES: readonly Feature[] = ['search', 'stock', 'chart', 'orderbook', 'profile', 'balance', 'orders', 'available', 'order', 'amend'];
+
 export function tossBroker(deps: TossBrokerDeps): Broker<TossCreds> {
   const { client } = deps;
   const now = deps.now ?? Date.now;
@@ -93,6 +96,7 @@ export function tossBroker(deps: TossBrokerDeps): Broker<TossCreds> {
       stockList.drop(userId);
     },
     features: TOSS_FEATURES,
+    usFeatures: TOSS_US_FEATURES,
     ops: {
       // 종합매매 계좌번호, 쓰는 계좌가 먼저. 쓸 계좌를 정할 수 없으면 그 거절을 그대로 던진다 (me 가 이유를 보여 준다)
       accountNumbers: async ({ user, creds }) => {
@@ -100,19 +104,19 @@ export function tossBroker(deps: TossBrokerDeps): Broker<TossCreds> {
         const brokerage = (await client.accounts(user.id, creds)).filter((a) => a.accountType === 'BROKERAGE');
         return [...brokerage.filter((a) => a.accountSeq === seq), ...brokerage.filter((a) => a.accountSeq !== seq)].map((a) => a.accountNo);
       },
-      stockInfo: (ctx, code) => stockInfo(m(ctx), code, kstDate(now())),
+      stockInfo: (ctx, code) => stockInfo(m(ctx), code, now()),
       stockChart: (ctx, code, q) => stockChart(m(ctx), code, q),
       orderbook: (ctx, code) => orderbook(m(ctx), code),
       stockProfile: (ctx, code) => stockProfile(m(ctx), code),
       searchStocks: (ctx, q) => searchStocks(m(ctx), stockList, q),
-      indexInfo: (ctx, code) => indexInfo(m(ctx), parseIndexCode(code), kstDate(now())),
+      indexInfo: (ctx, code) => indexInfo(m(ctx), parseIndexCode(code), now()),
       indexChart: (ctx, code, q) => indexChart(m(ctx), parseIndexCode(code), q),
       balance: (ctx) => balance(m(ctx)),
       openOrders: (ctx) => openOrders(m(ctx)),
       filledOrders: (ctx) => filledOrders(m(ctx), kstDate(now())),
       fillsOn: (ctx, date) => fillsOn(m(ctx), date, kstDate(now())),
       // 주문번호를 먼저 읽는다 (키움과 같은 순서)
-      orderStatus: (ctx, orderNo, code) => orderStatus(m(ctx), parseOrderId(orderNo), parseCode(code)),
+      orderStatus: (ctx, orderNo, code) => orderStatus(m(ctx), parseOrderId(orderNo), parseSymbol(code, true)),
       available: (ctx, q) => available(m(ctx), q),
       beginOrder: async (ctx, side, order) => beginOrder(m(ctx), side, order, fillTiming),
       amendOrder: (ctx, action, body) => amendOrder(m(ctx), action, body),

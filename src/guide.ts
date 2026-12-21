@@ -217,6 +217,28 @@ me 결과의 features 가 그 사용자의 증권사에서 되는 기능입니�
 400 에서 이 서버가 아는 값인데 그 증권사가 받지 않는 값이면 code "NOT_SUPPORTED" 와 allowed(되는 값)가 같이 오고, 그 밖의 틀린 값은 error 문장만 옵니다.
 ${table}
 
+### 미국 종목 (usFeatures)
+me 결과의 usFeatures 는 미국 종목을 받는 기능의 목록입니다 (기능 이름은 위 표와 같습니다). 비어 있으면 그 사용자의 증권사는 미국 종목을 받지 않습니다.
+미국 종목은 종목코드 자리에 티커(예: NVDA, AAPL)를 넣습니다. usFeatures 에 없는 기능에 티커를 넣으면 400 이고 아무것도 보내지 않은 것입니다.
+python3 stock_openapi_gw.py stock NVDA                  종목 기본정보 (chart NVDA day, orderbook NVDA, profile NVDA 도 같음)
+python3 stock_openapi_gw.py search NVDA                 티커가 똑같은 미국 종목이 맨 앞에 나옵니다. 미국 종목은 이름으로 찾지 못하니, 티커를 모르면 사용자에게 물어보세요.
+python3 stock_openapi_gw.py available NVDA buy 185.5    달러로 살 수 있는 금액 (sell 은 팔 수 있는 수량)
+python3 stock_openapi_gw.py buy NVDA 1 185.5            지정가 매수 미리보기 (가격은 달러). buy NVDA 1 은 시장가. 매도, --confirm, 취소, order-status 주문번호 NVDA 도 같은 방식입니다.
+- 돈의 단위: 금액이 달러인 답에는 currency "USD" 가 붙습니다 (종목 시세, 차트, 호가, 잔고의 한 줄, 주문의 한 줄, 주문 미리보기). currency 가 없으면 원입니다.
+  사용자에게 금액을 말할 때는 달러인지 원인지 꼭 붙이고, 달러와 원을 더하거나 환율로 바꿔 말하지 마세요 (환율 조회는 없습니다).
+- 시각과 날짜: 시각(time)은 모두 한국 시간입니다. 일봉의 date 와 stock 의 open, high, low, volume, change 는 미국 거래일 기준입니다 (한국 날짜와 하루 다를 수 있습니다).
+  미국 일봉의 날짜와 전일대비는 증권사 명세를 보고 만든 것이고 실제 답으로는 아직 확인하지 않았습니다. 사용자가 아는 값과 다르면 그렇다고 알려 주세요.
+- balance: 미국 종목은 holdings 에 currency "USD" 로 같이 나오고 그 줄의 금액(avgPrice, price, evalAmount, profit)은 달러입니다. 수량(qty)이 소수일 수 있습니다.
+  totals 는 원화 종목의 합계이고, 달러 합계는 usdTotals(purchase, evaluation, profit)에 따로 옵니다. 미국 종목이 있으면 totals.profitRate 는 null 입니다.
+- orders, fills, order-status: 미국 종목의 주문도 같이 나오고 그 줄에 currency "USD" 가 붙습니다. fills 는 주문을 넣은 한국 날짜로 봅니다.
+  밤 12시 전에 넣은 주문이 그 뒤에 체결됐으면 fills --date 로 주문한 날짜를 넣어야 나옵니다.
+- 주문: 수량은 정수입니다 (1주 미만의 소수점 주문과 금액으로 사는 주문은 없습니다). 유형은 me 의 features.order 에 있는 값입니다.
+  지정가의 가격은 달러이고 1달러 이상이면 소수 둘째 자리까지, 1달러 미만이면 넷째 자리까지입니다. 그보다 자세한 가격은 400 입니다.
+  미국 장이 열리지 않은 시간에 넣은 주문을 증권사가 거절하는지 받아 두는지는 확인하지 않았습니다. 결과의 outcome, fill, error 로 판단하고 order-status 로 확인하세요.
+- 정정(modify): 미국 종목은 가격만 바꿉니다. 수량에는 그 주문의 원래 주문 수량(orders 나 order-status 의 orderQty)을 그대로 넣으세요. 다른 수량은 400 입니다 (아무것도 보내지 않음).
+  수량을 바꾸려면 취소한 뒤 새로 주문합니다. 취소(cancel)는 남은 수량 전부입니다.
+- 미국 종목에 없는 것: 지수(index 는 001, 101 만 됩니다. 미국 지수는 없습니다), 환율, 순위. stock 의 상한가·하한가, 250일 고저, 시가총액, PER 같은 값은 null 입니다.
+
 ### 시세·종목 (권한 info)
 python3 stock_openapi_gw.py stock 005930                종목 기본정보
 python3 stock_openapi_gw.py search 삼성전자              종목 이름(일부)이나 6자리 코드로 종목코드 찾기 (최대 20개)
@@ -300,7 +322,7 @@ python3 stock_openapi_gw.py modify 0000123 005930 수량 가격 [--confirm]   �
 이것은 요청 하나 안에서 기다리는 것일 뿐, 나중에 체결을 먼저 알려 주는 알림(push)이 아닙니다.
 키 하나에 실시간 접속 하나만 허용하는 증권사가 있습니다. 같은 키로 다른 프로그램이 실시간 접속 중이면 체결을 기다리는 동안 그 접속이 끊기고, 반대로 그 프로그램이 접속하면 이쪽은 조회로 확인합니다.
 --wait 0 이면 예전처럼 몇 초만 조회해서 확인합니다 (이때 source 는 없거나 "poll" 입니다).
-- "filled": 체결됨. filledQty(주), filledPrice(원)
+- "filled": 체결됨. filledQty(주), filledPrice(원. 미국 종목은 달러)
 - "partial": 일부만 체결. filledQty 만큼 체결, remainingQty 는 아직 대기
 - "open": 아직 체결 안 됨 (호가에서 대기 중)
 - "notFound": 미체결·체결 목록에서 아직 못 찾음. 증권사 목록에 늦게 나타날 수 있으니 잠시 뒤 order-status 나 fills 로 다시 확인하세요.
@@ -389,7 +411,7 @@ python3 stock_openapi_gw.py condition-search 0          조건식 seq 로 지금
 - 기간 예약주문, 조건부지정가 예약: 예약은 일반 예약(지정가, 시장가)만 새로 넣을 수 있습니다.
 - 거래소 고르기: 주문이 나갈 거래소를 정하는 값은 없습니다. 어느 거래소로 나가는지는 증권사와 그 계좌의 설정을 따릅니다.
 - 신용·대주 주문: 현금 매수·매도만 됩니다. 신용매수, 신용매도, 대주 주문은 없습니다.
-- 해외주식, 선물옵션: 국내 주식만 됩니다.
+- 해외주식, 선물옵션: 주식만 됩니다. 해외주식은 me 의 usFeatures 에 있는 기능의 미국 종목만 되고 ("2. 사용" 의 "미국 종목"), 그 밖의 나라는 안 됩니다.
 - 증권사 API 직접 부르기: 증권사의 API 번호나 주소를 직접 부르지 말고 이 문서의 명령만 쓰세요.
 - 이 문서의 명령에 없는 기능은 없다고 말하세요. 없는 명령이나 API 주소를 짐작해서 부르지 마세요.
 
@@ -398,7 +420,7 @@ python3 stock_openapi_gw.py condition-search 0          조건식 seq 로 지금
 
 실패하면 stock_openapi_gw.py 가 종료 코드와 error 문장을 줍니다. error 문장은 사용자에게 그대로 전하세요.
 - 종료 코드 2, 알 수 없는 명령: 예전 클라이언트이거나 사용법이 틀린 것입니다. curl -fsSLO ${origin}/stock_openapi_gw.py 로 다시 받고 사용법을 확인하세요.
-- 400: 입력이 틀렸습니다 (날짜는 YYYYMMDD, 종목코드 6자리, 수량 등). error 가 어느 값인지 알려 주니 고쳐서 다시 부르세요.
+- 400: 입력이 틀렸습니다 (날짜는 YYYYMMDD, 종목코드 6자리나 usFeatures 에 있는 기능의 미국 티커, 수량 등). error 가 어느 값인지 알려 주니 고쳐서 다시 부르세요.
   me 가 400 이면 통합 키 형식이 틀린 것이니 입력 화면을 다시 띄웁니다.
 - 401: 통합 키가 틀렸거나 무효입니다. 입력 화면을 다시 띄워 넣게 하고, 그래도 안 되면 운영자에게 새 초대 링크를 받습니다.
   운영자가 증권사를 바꿨다면 예전 통합 키는 401 입니다. 메일로 오거나 운영자가 전해 준 새 증권사의 키 입력 링크에서 통합 키를 새로 만들어야 합니다.
@@ -434,11 +456,15 @@ python3 stock_openapi_gw.py condition-search 0          조건식 seq 로 지금
 책임 고지가 바뀌어 다시 동의해야 하는 사용자의 응답에는 "notice" 문장이 같이 옵니다 (성공·오류 모두). 사용자에게 그대로 전하세요.
 
 GET /api/me
-→ {"name", "mode": "mock"(모의투자)|"real"(실전), "permissions": [...], "accounts": ["계좌번호", ...] 또는 null, "features": {...}}
+→ {"name", "mode": "mock"(모의투자)|"real"(실전), "permissions": [...], "accounts": ["계좌번호", ...] 또는 null, "features": {...}, "usFeatures": [...]}
   accounts 는 이 통합 키에 연결된 계좌번호입니다. 여러 개면 첫 번째가 주문·잔고에 쓰는 계좌입니다. 쓸 계좌를 정할 수 없거나 증권사가 거절하면 null 이고 "accountsError" 에 이유가 옵니다.
   features 는 그 사용자의 증권사에서 되는 기능입니다 (위 "되는 기능" 표의 기능 이름). 증권사 이름은 me 에 없습니다.
+  usFeatures 는 그 가운데 미국 종목(티커)을 받는 기능입니다. 비어 있으면 미국 종목은 안 됩니다.
 
-GET /api/stocks/{종목코드 6자리}
+아래 주소의 {종목코드}와 code 는 6자리 종목코드이고, usFeatures 에 있는 기능에서는 미국 티커(예: NVDA)도 됩니다.
+미국 종목(티커)의 답은 금액이 달러이고 currency "USD" 가 같이 옵니다 (한 줄씩 오는 목록은 그 줄에). currency 가 없는 금액은 원입니다. 자세한 것은 2. 사용의 "미국 종목".
+
+GET /api/stocks/{종목코드}
 → name, price(현재가, 원), change(전일대비), changeRate(%), volume, open/high/low,
   upperLimit/lowerLimit, high250/low250, marketCap(억원), per, pbr, eps, roe,
   sales(매출액), operatingProfit(영업이익), netIncome(당기순이익) (억원)
@@ -446,6 +472,7 @@ GET /api/stocks/{종목코드 6자리}
 GET /api/stocks/search?q=이름
 → {"query", "items": [{code, name, market: "코스피"|"코스닥"|"ETF"}], "truncated"}
   이름 일부(대소문자 무시)나 6자리 코드. 똑같은 이름·코드가 앞에 오고 최대 20개, 더 있으면 truncated: true.
+  usFeatures 에 search 가 있으면 q 가 미국 티커와 똑같을 때 그 종목이 맨 앞에 옵니다 (market 은 "NASDAQ", "NYSE", "AMEX" 또는 "US").
 
 GET /api/stocks/{종목코드}/profile
 → code, name, market(시장 이름), state(종목 상태), auditInfo(감리구분), listedShares(상장주식수),
@@ -575,10 +602,12 @@ GET /api/orders/{주문번호}?code=005930
   세 주소 모두 권한 balance, buy, sell 중 하나.
 GET /api/orders/available?code=005930&side=buy|sell&price=75000   (side=buy 는 권한 buy, sell 은 권한 sell)
 → {code, side, price, orderableCash(주문가능현금), deposit(예수금), d2Deposit, orderableQty(증거금 100% 기준 주문가능수량), withdrawable}
+  미국 티커면 price 는 달러(소수)이고 답에 currency "USD" 가 옵니다.
 
 POST /api/orders/buy, POST /api/orders/sell
 본문: {"code": "005930", "qty": 10, "type": "market"}                 시장가
       {"code": "005930", "qty": 10, "type": "limit", "price": 75000}  지정가
+      {"code": "NVDA", "qty": 1, "type": "limit", "price": 185.5}     미국 종목 (usFeatures 에 order 가 있을 때. price 는 달러, qty 는 정수). 미리보기와 결과의 order 에 currency "USD"
       type 은 그 밖에 "limit-ioc"(지정가 IOC, price 필요), "best"(최유리지정가), "best-ioc"(최유리지정가 IOC). me 의 features.order 에 있는 값만 됩니다
       실제 주문은 같은 본문에 "confirm": true
       "confirmHighValue": true = 고액 주문 확인 (증권사가 고액 주문이라 확인이 필요하다며 거절한 뒤, 사용자에게 금액을 확인받았을 때만. true, false 가 아니면 400)
@@ -592,6 +621,7 @@ POST /api/orders/cancel   본문: {"orderNo": "0000123", "code": "005930", "qty"
 POST /api/orders/modify   본문: {"orderNo": "0000123", "code": "005930", "qty": 0, "price": 74000}  (price = 새 가격)
   권한 buy 나 sell. "confirm" 없이는 미리보기만, "confirm": true 로 실제 전송. outcome 은 매수·매도와 같고, orderNo 는 새 주문번호입니다.
   증권사에 따라 취소는 남은 수량 전부만 되고 (qty 는 빼거나 0, 또는 남은 수량과 같게), 정정은 체결이 없는 주문만 되며 qty 가 정정 후 주문 수량(1 이상)이고 "confirmHighValue": true 도 받습니다.
+  미국 종목의 정정은 가격만 바꿉니다: price 는 달러, qty 는 원래 주문 수량과 같아야 합니다.
   접수되면 orderNo(새 주문번호)가 오고, 증권사에 따라 originalOrderNo(원래 주문번호)가 같이 옵니다. 어느 번호로 확인하는지는 2. 사용의 "증권사에 따라 다른 주문 규칙" 을 보세요.
 
 POST /api/reservations/buy (권한 buy), POST /api/reservations/sell (권한 sell)   (일반 예약만)
@@ -612,19 +642,29 @@ changes: 첫 검색이거나 결과가 잘려 비교하지 않았으면 null (�
 - GET /api/stocks/{종목코드}: upperLimit, lowerLimit, high250, low250, marketCap, per, pbr, eps, roe, sales, operatingProfit, netIncome 이 언제나 null 인 증권사가 있습니다.
   그런 증권사는 open, high, low, volume 도 오늘(한국 날짜) 일봉이 아직 없으면 null 입니다 (장이 열리지 않은 날 등). change, changeRate 는 현재가 시각의 날짜로 고른 전일 종가와 비교한 값이라
   장이 열리지 않은 날에는 마지막 거래일의 전일대비이고, 전일 종가를 정할 수 없으면 null 입니다. 증권사의 종목 정보에 그 종목이 없으면 name 이 null 입니다.
-- GET /api/stocks/{종목코드}/profile: state, auditInfo, listedShares, lastPrice, orderWarning 이 null 일 수 있습니다. market 은 코스피, 코스닥이 아니면 null 일 수 있습니다.
+- GET /api/stocks/{종목코드}/profile: state, auditInfo, listedShares, lastPrice, orderWarning 이 null 일 수 있습니다. market 은 코스피, 코스닥이나 미국 시장(NASDAQ, NYSE, AMEX)이 아니면 null 일 수 있습니다.
 - GET /api/stocks/{종목코드}/chart: me 의 features.chart 에 있는 값만 됩니다 (minute:N 은 period=minute&unit=N). 증권사에 따라 분봉의 time 은 봉이 시작한 시각이고, 일봉의 amount(거래대금)는 null 입니다.
 - GET /api/stocks/{종목코드}/orderbook: totalAskQty, totalBidQty 가 null 일 수 있습니다.
 - GET /api/index/{001|101}: volume, amount, rising, unchanged, falling, upperLimit, lowerLimit 이 null 일 수 있습니다. open, high, low, change, changeRate 는 종목 시세와 같은 규칙입니다.
 - GET /api/index/{001|101}/chart: me 의 features 의 index-chart 에 있는 값만 되고, volume 이 null 일 수 있습니다 (일봉의 amount 도).
 - GET /api/balance: 증권사에 따라 profit, profitRate 는 수수료·세금을 뺀 값이고 evaluation, evalAmount 는 빼기 전 값이라, profit 이 evaluation - purchase 와 다를 수 있습니다.
-  국내 주식(원화)만 holdings 에 나오고 totals 는 원화 금액입니다. 해외 주식이나 달러 금액이 있으면 totals.profitRate 가 null 일 수 있습니다. estimatedAssets 와 holdings 의 sellableQty 가 null 일 수 있습니다.
+  원화 종목과, usFeatures 에 balance 가 있으면 미국 종목이 holdings 에 나옵니다. 미국 종목의 줄은 currency "USD" 이고 그 줄의 금액은 달러입니다.
+  totals 는 원화 금액이고 달러 합계는 usdTotals 에 따로 옵니다. 미국 종목이나 달러 금액이 있으면 totals.profitRate 가 null 일 수 있습니다. estimatedAssets 와 holdings 의 sellableQty 가 null 일 수 있습니다.
 - GET /api/orders/available: 증권사에 따라 side=buy 는 orderableCash(현금 매수 가능 금액)만 오고 orderableQty 를 비롯한 나머지는 null, side=sell 은 orderableQty(판매 가능 수량)만 오고 나머지는 null 입니다.
 - GET /api/orders/open, GET /api/orders/filled: status 는 증권사 상태 글자 그대로입니다. 증권사에 따라 name, originalOrderNo 는 null, time 은 주문 시각이고, 남은 수량을 정할 수 없으면 remainingQty 는 null 입니다. 오늘 체결이 체결이 있는 주문 하나가 한 줄이고, 아직 진행 중인 주문의 일부 체결도 나오는 증권사가 있습니다.
 - GET /api/orders/filled?date= (지난 날짜): 체결이 있는 주문 하나가 한 줄인 증권사가 있습니다 (filledQty 는 그 주문의 체결 합계, filledPrice 는 평균, time 은 마지막 체결 시각). 그때 fillNo, name, orderType, originalOrderNo, exchange 와 totals 의 금액은 null 이고, 증권사가 거부한 취소·정정 요청의 기록은 나오지 않습니다.
 - GET /api/orders/{주문번호}: status 가 "open", "partial", "filled", "rejected", "canceled", "replaced", "notFound", "unknown" 중 하나이고 brokerStatus(증권사 상태 글자)가 같이 오는 증권사가 있습니다. remainingQty 를 정할 수 없으면 null 입니다.
 - POST /api/orders/buy, POST /api/orders/sell 의 fill: 조회가 된 fill 이면 source 가 언제나 "poll" 이고 brokerStatus 가 같이 오는 증권사가 있습니다. 그때 reason 은 없습니다. 조회가 한 번도 되지 않았으면 source 없이 {"status": "unknown", "error"} 입니다.
 
+
+## 최근 추가 (2026-12-21)
+
+미국 종목이 생겼습니다 (그 사용자의 증권사가 받을 때만: me 의 usFeatures). 사용법은 2. 사용의 "미국 종목" 을 보세요.
+stock_openapi_gw.py 를 다시 받아야 쓸 수 있는 것입니다 (curl -fsSLO ${origin}/stock_openapi_gw.py).
+- 달러 가격을 소수로 넣는 명령: available NVDA buy 185.5, buy·sell NVDA 1 185.5, modify 의 가격. 다시 받기 전의 클라이언트는 소수 가격을 사용법 오류(종료 코드 2)로 거절하고 서버에 보내지 않습니다.
+
+서버가 하는 일이라 stock_openapi_gw.py 를 다시 받지 않아도 되는 것:
+- me 의 usFeatures, 티커로 하는 조회(stock, chart, orderbook, profile, search), balance·orders·fills·order-status 에 나오는 미국 종목과 currency, 가격이 없는 주문(시장가 buy NVDA 1)과 취소.
 
 ## 최근 추가 (2026-12-15)
 

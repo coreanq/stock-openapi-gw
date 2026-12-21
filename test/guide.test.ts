@@ -775,3 +775,15 @@ test('the smoke check keeps the keys out of the operator\'s shell, and the saved
   assert.equal(script.match(/pm2 save/g)?.length, 1, 'one place saves the list');
   assert.match(script, /pm2 save >\/dev\/null\n\s*chmod 600 "\$HOME\/\.pm2\/dump\.pm2"/);
 });
+
+// ── 미국 주식 (2026-12-21): 키움증권은 국내, 토스증권은 국내·미국 ─────────────────────
+
+test('README: Kiwoom does domestic stocks, Toss does domestic and US stocks, and it says what US stocks cannot do', () => {
+  const readme = repoFile('README.md');
+  const what = docSection(readme, '## 이런 걸 합니다');
+  assert.match(what, /^- \*\*국내 주식과 미국 주식\.\*\* 키움증권은 국내 주식, 토스증권은 국내 주식과 미국 주식/m);
+  const said = docSection(readme, '### 할 수 있는 말');
+  assert.match(said, /^미국 주식은 토스증권에서만 됩니다 \(키움증권은 국내 주식만\)\./m);
+  for (const word of ['stock NVDA', '달러', '1주 단위', '정정은 가격만', '소수점 주문', '미국 지수']) assert.ok(said.includes(word), `it says ${word}`);
+  assert.match(readme, /미국 주식 기능은 토스증권 Open API 명세를 보고 만들었고[^\n]*실제 계좌로는 아직 확인하지 않았습니다/);
+});

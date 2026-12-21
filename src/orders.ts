@@ -187,7 +187,10 @@ export type UnchangedCheck = () => void;
 export async function placeOrder<C>(
   port: Broker<C>, ctx: OpCtx<C>, side: 'buy' | 'sell', order: OrderInput, tools: OrderTools, unchanged: UnchangedCheck, arrivedAt = Date.now(),
 ) {
-  const summary = { side, code: order.code, qty: order.qty, type: order.type, price: order.price, mode: ctx.user.mode };
+  const summary = {
+    side, code: order.code, qty: order.qty, type: order.type, price: order.price, mode: ctx.user.mode,
+    ...(order.currency ? { currency: order.currency } : {}),
+  };
   if (!order.confirm) {
     return {
       status: 200 as const,

@@ -22,11 +22,12 @@ export function clientScript(origin: string): string {
   모두 중계 서버가 아무것도 보내지 않은 답입니다.
   python3 stock_openapi_gw.py me                          내 이름, 모의/실전, 권한, 되는 기능(features)
   python3 stock_openapi_gw.py stock 005930                종목 기본정보
+  python3 stock_openapi_gw.py stock NVDA                  미국 종목은 티커로 (me 의 usFeatures 에 있는 기능만 티커를 받음. 금액은 달러이고 답에 currency "USD")
   python3 stock_openapi_gw.py chart 005930 day [--count 60] [--date 20261210]
                                                    차트 (tick, minute, day, week, month, year)
   python3 stock_openapi_gw.py chart 005930 minute 5       5분봉 (minute: 1,3,5,10,15,30,45,60 / tick: 1,3,5,10,30)
   python3 stock_openapi_gw.py orderbook 005930            호가 10단계
-  python3 stock_openapi_gw.py search 삼성전자              종목 이름(일부)이나 6자리 코드로 종목 찾기
+  python3 stock_openapi_gw.py search 삼성전자              종목 이름(일부)이나 6자리 코드로 종목 찾기 (미국 종목은 티커로: search NVDA)
   python3 stock_openapi_gw.py profile 005930              종목 상장 정보 (시장, 상태, 상장주식수 등)
   python3 stock_openapi_gw.py index 001                   업종 지수 (001 코스피, 101 코스닥)
   python3 stock_openapi_gw.py index 001 day [--count 60]  업종 지수 차트 (day, minute [단위])
@@ -71,6 +72,7 @@ export function clientScript(origin: string): string {
   python3 stock_openapi_gw.py available 005930 buy 75000  주문가능금액 (buy 또는 sell, 가격)
   python3 stock_openapi_gw.py buy 005930 10               시장가 매수 미리보기 (주문은 안 나감)
   python3 stock_openapi_gw.py buy 005930 10 75000         지정가 매수 미리보기
+  python3 stock_openapi_gw.py buy NVDA 1 185.5            미국 종목 지정가 매수 미리보기 (가격은 달러: 1달러 이상은 소수 둘째 자리까지. 수량은 정수)
   python3 stock_openapi_gw.py buy 005930 10 [가격] --type limit-ioc|best|best-ioc
                                                    [키움증권만] 다른 주문 유형 (limit-ioc 는 가격 필요, best·best-ioc 는 가격 없음)
   python3 stock_openapi_gw.py buy 005930 10 --confirm [--wait 20]
@@ -88,7 +90,8 @@ export function clientScript(origin: string): string {
                                                    주문 취소 미리보기 (수량 없거나 0 = 남은 수량 전부. 일부 수량 취소는 키움증권만)
   python3 stock_openapi_gw.py modify 0000123 005930 수량 가격 [--confirm] [--confirm-high-value]
                                                    주문 정정 미리보기 (키움증권은 수량 0 = 남은 수량 전부.
-                                                   수량의 뜻과 정정할 수 있는 주문은 증권사마다 다름: 가이드)
+                                                   수량의 뜻과 정정할 수 있는 주문은 증권사마다 다름: 가이드.
+                                                   미국 종목은 가격만 정정: 수량에는 원래 주문 수량을 그대로)
   python3 stock_openapi_gw.py reserve-buy 005930 10 [가격] [--confirm]
                                                    [키움증권만] 예약 매수 미리보기 (가격 없으면 시장가, 있으면 지정가)
   python3 stock_openapi_gw.py reserve-sell 005930 10 [가격] [--confirm]
@@ -226,7 +229,7 @@ def me():
 
 
 def stock(code):
-    """종목 기본정보. code 는 6자리 종목코드 (예: "005930")"""
+    """종목 기본정보. code 는 6자리 종목코드 (예: "005930") 또는 미국 티커 (예: "NVDA", me 의 usFeatures 에 stock 이 있을 때)"""
     return _call("GET", "/stocks/" + urllib.parse.quote(str(code), safe=""))
 
 
@@ -243,7 +246,7 @@ def orderbook(code):
 
 
 def search_stocks(name):
-    """종목 이름 일부(대소문자 무시)나 6자리 종목코드로 찾기 (최대 20개)"""
+    """종목 이름 일부(대소문자 무시)나 6자리 종목코드로 찾기 (최대 20개). 미국 종목은 티커로 (usFeatures 에 search 가 있을 때)"""
     return _call("GET", "/stocks/search" + _query([("q", name)]))
 
 
@@ -389,9 +392,23 @@ def reserved(date=None, registered=None):
     return _call("GET", "/reservations" + _query([("date", date), ("registered", registered)]))
 
 
+def _price(value):
+    """가격: 정수(원)는 정수로, 소수(미국 종목의 달러 가격, 예: 185.5)는 소수로. 둘 다 아니면 ValueError.
+    원화 종목에 소수를 넣었는지는 중계 서버가 본다 (400)"""
+    s = str(value).strip()
+    if not s.isascii():
+        raise ValueError(s)
+    if s.isdigit():
+        return int(s)
+    whole, dot, frac = s.partition(".")
+    if dot and whole.isdigit() and frac.isdigit():
+        return float(s)
+    raise ValueError(s)
+
+
 def available(code, side, price):
-    """주문가능금액. side 는 "buy" 또는 "sell", price 는 원"""
-    return _call("GET", "/orders/available" + _query([("code", code), ("side", side), ("price", int(price))]))
+    """주문가능금액. side 는 "buy" 또는 "sell", price 는 원 (미국 종목은 달러, 소수도 됨)"""
+    return _call("GET", "/orders/available" + _query([("code", code), ("side", side), ("price", _price(price))]))
 
 
 def _order(side, code, qty, price=None, confirm=False, order_type=None, wait=20, confirm_high_value=False):
@@ -399,7 +416,7 @@ def _order(side, code, qty, price=None, confirm=False, order_type=None, wait=20,
         order_type = "market" if price is None else "limit"
     body = {"code": str(code), "qty": int(qty), "type": order_type, "waitSec": int(wait)}
     if price is not None:
-        body["price"] = int(price)
+        body["price"] = _price(price)
     if confirm:
         body["confirm"] = True
     if confirm_high_value:
@@ -408,7 +425,7 @@ def _order(side, code, qty, price=None, confirm=False, order_type=None, wait=20,
 
 
 def buy(code, qty, price=None, confirm=False, order_type=None, wait=20, confirm_high_value=False):
-    """매수. price 가 없으면 시장가, 있으면 지정가(원).
+    """매수. price 가 없으면 시장가, 있으면 지정가(원. 미국 종목은 달러이고 소수도 됨, 수량은 정수).
     order_type 으로 "limit-ioc"(가격 필요), "best", "best-ioc"(가격 없음)도 고를 수 있다 (키움증권만).
     confirm=False 면 미리보기만 돌아오고 주문은 나가지 않는다.
     미리보기를 사용자에게 보여 주고 승인을 받은 뒤에만 같은 값으로 confirm=True 를 보낸다.
@@ -453,9 +470,10 @@ def cancel(order_no, code, qty=0, confirm=False):
 
 def modify(order_no, code, qty, price, confirm=False, confirm_high_value=False):
     """주문 정정 (새 가격 price). 키움증권은 qty 0 = 남은 수량 전부 (수량의 뜻은 증권사마다 다름: 가이드).
+    미국 종목은 가격만 정정한다: price 는 달러, qty 에는 원래 주문 수량을 그대로 넣는다.
     confirm=False 면 미리보기만. confirm_high_value 는 buy() 와 같다.
     결과에 orderNo 와 originalOrderNo 가 둘 다 오면 어느 번호로 확인할지는 결과의 message 를 따른다"""
-    body = {"orderNo": str(order_no), "code": str(code), "qty": int(qty), "price": int(price)}
+    body = {"orderNo": str(order_no), "code": str(code), "qty": int(qty), "price": _price(price)}
     if confirm:
         body["confirm"] = True
     if confirm_high_value:
@@ -563,11 +581,12 @@ def _split_options(argv):
     return opts, rest
 
 
-def _ints(values, example):
+def _ints(values, example, price_from=None):
+    """정수로 읽는다. price_from 번째부터는 가격이라 소수(미국 종목의 달러 가격)도 받는다"""
     try:
-        return [int(v) for v in values]
+        return [int(v) if price_from is None or i < price_from else _price(v) for i, v in enumerate(values)]
     except ValueError:
-        raise UsageError("수량과 가격은 정수로 넣으세요 (예: %s)." % example)
+        raise UsageError("수량과 가격은 정수로 넣으세요 (예: %s). 미국 종목의 가격만 소수(예: 185.5)도 됩니다." % example)
 
 
 def _wait(opts):
@@ -652,10 +671,10 @@ def _run(cmd, rest, opts):
             raise UsageError("reserved 는 주문일과 --registered 를 같이 못 씁니다. 하나만 넣으세요.")
         return reserved(rest[0] if rest else None, opts.get("--registered"))
     if cmd == "available" and len(rest) == 3:
-        (price,) = _ints(rest[2:], "available 005930 buy 75000")
+        (price,) = _ints(rest[2:], "available 005930 buy 75000", 0)
         return available(rest[0], rest[1], price)
     if cmd in ("buy", "sell") and len(rest) in (2, 3):
-        nums = _ints(rest[1:], "buy 005930 10 75000")
+        nums = _ints(rest[1:], "buy 005930 10 75000", 1)
         return _order(cmd, rest[0], nums[0], nums[1] if len(nums) == 2 else None, confirm, opts.get("--type"), _wait(opts),
                       opts.get("--confirm-high-value", False))
     if cmd == "orders" and not rest:
@@ -668,7 +687,7 @@ def _run(cmd, rest, opts):
         (qty,) = _ints(rest[2:] or ["0"], "cancel 0000123 005930 5")
         return cancel(rest[0], rest[1], qty, confirm)
     if cmd == "modify" and len(rest) == 4:
-        qty, price = _ints(rest[2:], "modify 0000123 005930 0 74000")
+        qty, price = _ints(rest[2:], "modify 0000123 005930 0 74000", 1)
         return modify(rest[0], rest[1], qty, price, confirm, opts.get("--confirm-high-value", False))
     if cmd in ("reserve-buy", "reserve-sell") and len(rest) in (2, 3):
         nums = _ints(rest[1:], "reserve-buy 005930 10 75000")

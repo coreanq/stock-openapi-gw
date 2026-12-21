@@ -124,6 +124,20 @@ function order(over: Record<string, unknown> = {}, execution: Record<string, unk
 
 const page = (orders: unknown[], nextCursor: string | null = null, hasNext = nextCursor !== null) => ({ result: { orders, nextCursor, hasNext } });
 
+/** 명세 예시의 달러 줄을 이 서버가 다루지 않는 통화로 바꾼다 (다루지 않는 통화는 뺀다는 것을 볼 때) */
+function inYen<T>(body: T): T {
+  const walk = (v: unknown): void => {
+    if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === 'object') {
+      const o = v as Record<string, unknown>;
+      if (o.currency === 'USD') Object.assign(o, { currency: 'JPY' }, o.marketCountry === 'US' ? { marketCountry: 'JP' } : {});
+      Object.values(o).forEach(walk);
+    }
+  };
+  walk(body);
+  return body;
+}
+
 // ── 잔고 ─────────────────────────────────────────────
 
 /** 국내 종목 하나 (예시의 삼성전자): 평가는 수수료·세금 전, 손익·수익률은 공제 후 */
@@ -131,11 +145,12 @@ const SAMSUNG_HOLDING = {
   code: '005930', name: '삼성전자', qty: 100, sellableQty: null, avgPrice: 65000, price: 72000, evalAmount: 7200000, profit: 550000, profitRate: 8.46,
 };
 
-test('balance asks holdings with the account header, drops the US row, and leaves the whole-asset rate null when a foreign part exists', async () => {
+test('balance asks holdings with the account header, drops a row in a currency it does not handle, and leaves the whole-asset rate null when a foreign part exists', async () => {
   const { fake, calls, ops, ctx } = setup();
-  fake.reply(HOLDINGS, { body: example(HOLDINGS, 'withHoldings') });
+  fake.reply(HOLDINGS, { body: inYen(example(HOLDINGS, 'withHoldings')) });
   assert.deepEqual(await ops.balance(ctx()), {
     totals: { purchase: 6500000, evaluation: 7200000, profit: 550000, profitRate: null, estimatedAssets: null },
+    usdTotals: { purchase: 1553, evaluation: 1785, profit: 218.43 },
     holdings: [SAMSUNG_HOLDING],
     truncated: false,
   });
@@ -163,7 +178,7 @@ test('balance with no holdings gives zero totals and an empty list', async () =>
   });
 });
 
-test('balance keeps only rows that are both KR and KRW, and any dropped row nulls the total rate', async () => {
+test('balance keeps only rows that are KR in won or US in dollars, and any dropped row nulls the total rate', async () => {
   const { fake, ops, ctx } = setup();
   const body = example(HOLDINGS, 'filteredBySymbol');
   const kr = body.result.items[0];
@@ -248,9 +263,9 @@ test('an available refusal from Toss is thrown as a refused TossError', async ()
 
 // ── 미체결 ───────────────────────────────────────────
 
-test('openOrders asks status=OPEN once, drops the USD order, and maps the row with Toss\'s own status word', async () => {
+test('openOrders asks status=OPEN once, drops an order in a currency it does not handle, and maps the row with Toss\'s own status word', async () => {
   const { fake, calls, ops, ctx } = setup();
-  const body = example(ORDERS, 'pendingMixed');
+  const body = inYen(example(ORDERS, 'pendingMixed'));
   body.result.orders.push(order(
     { orderId: 'ord-partial', symbol: '000660', side: 'SELL', status: 'PARTIAL_FILLED', price: '180000', quantity: '10', orderedAt: '2026-03-29T09:31:05+09:00' },
     { filledQuantity: '4', averageFilledPrice: '180100', filledAt: '2026-03-29T09:40:00+09:00' },
@@ -300,7 +315,7 @@ test('filledOrders asks today\'s open orders, then today\'s closed orders (KST) 
   const cursor = first.result.nextCursor;
   first.result.orders.push(
     order({ orderId: 'ord-unfilled', status: 'CANCELED' }),
-    order({ orderId: 'ord-usd', symbol: 'AAPL', status: 'FILLED', currency: 'USD', price: '185.5', quantity: '2' }, { filledQuantity: '2', averageFilledPrice: '185.5' }),
+    order({ orderId: 'ord-usd', symbol: 'AAPL', status: 'FILLED', currency: 'JPY', price: '185.5', quantity: '2' }, { filledQuantity: '2', averageFilledPrice: '185.5' }),
   );
   fake.reply(OPEN_ORDERS, { body: page([]) });
   fake.reply(CLOSED_ORDERS, { body: first }, { body: page([canceledPartial()]) });
@@ -346,7 +361,7 @@ test('filledOrders adds today\'s working orders with a fill: the CLOSED row wins
     ),
     order({ orderId: 'ord-pending-cancel', status: 'PENDING_CANCEL', orderedAt: '2026-03-28T10:00:00+09:00' }, { filledQuantity: '2', averageFilledPrice: '70000' }),
     order({ orderId: 'ord-open-unfilled', orderedAt: '2026-03-28T13:00:00+09:00' }),
-    order({ orderId: 'ord-open-usd', symbol: 'AAPL', currency: 'USD', status: 'PARTIAL_FILLED', price: '185.5', orderedAt: '2026-03-28T13:00:00+09:00' }, { filledQuantity: '1', averageFilledPrice: '185.5' }),
+    order({ orderId: 'ord-open-usd', symbol: 'AAPL', currency: 'JPY', status: 'PARTIAL_FILLED', price: '185.5', orderedAt: '2026-03-28T13:00:00+09:00' }, { filledQuantity: '1', averageFilledPrice: '185.5' }),
     order({ orderId: 'ord-moved', status: 'PARTIAL_FILLED', orderedAt: '2026-03-28T09:45:00+09:00' }, { filledQuantity: '5', averageFilledPrice: '70000' }),
     order({ orderId: 'ord-open-refused', status: 'CANCEL_REJECTED', orderedAt: '2026-03-28T13:00:00+09:00' }, copiedFill),
   ]) });
@@ -577,7 +592,7 @@ test('refineRemaining leaves every state but PARTIAL_FILLED as it is, with no ca
   assert.deepEqual(fake.sent, []);
 });
 
-test('orderStatus answers notFound for Toss\'s 404, another symbol, and an order not in won', async () => {
+test('orderStatus answers notFound for Toss\'s 404, another symbol, and an order in a currency it does not handle', async () => {
   const { fake, ops, ctx } = setup();
   fake.reply(`${ORDERS}/missing`, { status: 404, body: sharedExample('OrderNotFound') });
   assert.deepEqual(await ops.orderStatus(ctx(), 'missing', '005930'), { orderNo: 'missing', code: '005930', ...NOT_FOUND });
@@ -585,7 +600,7 @@ test('orderStatus answers notFound for Toss\'s 404, another symbol, and an order
   fake.reply(`${ORDERS}/${FILLED_ID}`, { body: example(ORDER, 'krLimitFilled') });
   assert.deepEqual(await ops.orderStatus(ctx(), FILLED_ID, '000660'), { orderNo: FILLED_ID, code: '000660', ...NOT_FOUND });
 
-  fake.reply(`${ORDERS}/ord-made-up-1`, { body: { result: order({ currency: 'USD', status: 'FILLED' }, { filledQuantity: '10', averageFilledPrice: '70' }) } });
+  fake.reply(`${ORDERS}/ord-made-up-1`, { body: { result: order({ currency: 'JPY', status: 'FILLED' }, { filledQuantity: '10', averageFilledPrice: '70' }) } });
   assert.deepEqual(await ops.orderStatus(ctx(), 'ord-made-up-1', '005930'), { orderNo: 'ord-made-up-1', code: '005930', ...NOT_FOUND });
   assert.equal(fake.sent.length, 3);
 });
@@ -618,8 +633,8 @@ test('orderStatus refuses an order id that is not a Toss id shape with a 400 and
     await assert.rejects(async () => ops.orderStatus(ctx(), bad, '005930'), idError, JSON.stringify(bad));
     assert.throws(() => parseOrderId(bad), idError, JSON.stringify(bad));
   }
-  await assert.rejects(async () => ops.orderStatus(ctx(), '../holdings', 'bad'), idError, 'the order id is read first');
-  await assert.rejects(async () => ops.orderStatus(ctx(), FILLED_ID, 'bad'), (e: unknown) => e instanceof InputError && e.message === '종목코드는 6자리여야 합니다 (예: 005930).');
+  await assert.rejects(async () => ops.orderStatus(ctx(), '../holdings', '5930'), idError, 'the order id is read first');
+  await assert.rejects(async () => ops.orderStatus(ctx(), FILLED_ID, '5930'), (e: unknown) => e instanceof InputError && e.message === '종목코드는 6자리(예: 005930)이거나 미국 티커(예: NVDA)여야 합니다.');
   assert.deepEqual(fake.sent, []);
   assert.equal(parseOrderId(` ${FILLED_ID} `), FILLED_ID);
   assert.equal(parseOrderId('a'.repeat(128)), 'a'.repeat(128));
@@ -732,8 +747,8 @@ function appSetup(permissions: Permission[] = ['balance', 'buy', 'sell'], accoun
 
 test('a Toss user gets balance, open and filled orders, past fills, order status and available through the app', async () => {
   const { fake, get } = appSetup();
-  fake.reply(HOLDINGS, { body: example(HOLDINGS, 'withHoldings') });
-  fake.reply(OPEN_ORDERS, { body: example(ORDERS, 'pendingMixed') }, { body: page([]) });
+  fake.reply(HOLDINGS, { body: inYen(example(HOLDINGS, 'withHoldings')) });
+  fake.reply(OPEN_ORDERS, { body: inYen(example(ORDERS, 'pendingMixed')) }, { body: page([]) });
   fake.reply(CLOSED_ORDERS, { body: page([order({ orderId: FILLED_ID, status: 'FILLED' }, { filledQuantity: '10', averageFilledPrice: '70000' })]) }, { body: page([canceledPartial()]) });
   fake.reply(`${ORDERS}/${FILLED_ID}`, { body: example(ORDER, 'krLimitFilled') });
   fake.reply(`${ORDERS}/missing`, { status: 404, body: sharedExample('OrderNotFound') });
@@ -742,7 +757,10 @@ test('a Toss user gets balance, open and filled orders, past fills, order status
 
   assert.deepEqual(await get('/api/balance'), {
     status: 200,
-    body: { totals: { purchase: 6500000, evaluation: 7200000, profit: 550000, profitRate: null, estimatedAssets: null }, holdings: [SAMSUNG_HOLDING], truncated: false },
+    body: {
+      totals: { purchase: 6500000, evaluation: 7200000, profit: 550000, profitRate: null, estimatedAssets: null },
+      usdTotals: { purchase: 1553, evaluation: 1785, profit: 218.43 }, holdings: [SAMSUNG_HOLDING], truncated: false,
+    },
   });
   const open = await get('/api/orders/open');
   assert.equal(open.status, 200);
@@ -792,4 +810,56 @@ test('a Toss user with several accounts and none in the key is refused with the 
   assert.ok(String(r.body.error).includes('통합 키를 다시 만들'), r.body.error);
   assert.deepEqual((await get('/api/cash')).status, 501);
   assert.deepEqual(fake.sent, [], 'no holdings call without a chosen account');
+});
+
+// ── 미국 종목 (달러) ───────────────────────────────────
+
+/** 예시의 애플 보유 줄: 값은 달러 */
+const APPLE_HOLDING = {
+  code: 'AAPL', name: 'Apple Inc.', qty: 10, sellableQty: null, avgPrice: 155.3, price: 178.5, evalAmount: 1785, profit: 218.43, profitRate: 14.06, currency: 'USD',
+};
+
+test('balance lists US holdings in dollars with currency "USD" and gives the dollar totals apart from the won totals', async () => {
+  const { fake, ops, ctx } = setup();
+  fake.reply(HOLDINGS, { body: example(HOLDINGS, 'withHoldings') });
+  assert.deepEqual(await ops.balance(ctx()), {
+    totals: { purchase: 6500000, evaluation: 7200000, profit: 550000, profitRate: null, estimatedAssets: null },
+    usdTotals: { purchase: 1553, evaluation: 1785, profit: 218.43 },
+    holdings: [SAMSUNG_HOLDING, APPLE_HOLDING],
+    truncated: false,
+  });
+});
+
+test('available for a US ticker asks the dollar buying power, answers with currency "USD", and a won answer is unreadable', async () => {
+  const { fake, ops, ctx } = setup();
+  fake.reply(BUYING_POWER, { body: example(BUYING_POWER, 'usd') }, { body: example(BUYING_POWER, 'krw') });
+  assert.deepEqual(await ops.available(ctx(), { code: 'AAPL', side: 'buy', price: 185.5 }), {
+    code: 'AAPL', side: 'buy', price: 185.5, orderableCash: 3500.5, deposit: null, d2Deposit: null, orderableQty: null, withdrawable: null, currency: 'USD',
+  });
+  assert.deepEqual(fake.sent, [{ path: BUYING_POWER, query: { currency: 'USD' }, account: '1' }]);
+  await assert.rejects(ops.available(ctx(), { code: 'AAPL', side: 'buy', price: 185.5 }), (e: unknown) => e instanceof TossError && e.message === '토스 응답을 읽지 못했습니다 (HTTP 200)');
+});
+
+test('available sell for a US ticker gives the sellable quantity, which may be a fraction', async () => {
+  const { fake, ops, ctx } = setup();
+  fake.reply(SELLABLE, { body: { result: { sellableQuantity: '5.5' } } });
+  assert.deepEqual(await ops.available(ctx(), { code: 'AAPL', side: 'sell', price: 185.5 }), {
+    code: 'AAPL', side: 'sell', price: 185.5, orderableCash: null, deposit: null, d2Deposit: null, orderableQty: 5.5, withdrawable: null, currency: 'USD',
+  });
+  assert.deepEqual(fake.sent, [{ path: SELLABLE, query: { symbol: 'AAPL' }, account: '1' }]);
+});
+
+test('a dollar order is listed and found like a won order, with currency "USD"; another currency is still left out', async () => {
+  const { fake, ops, ctx } = setup();
+  const us = order({ orderId: 'ord-us-1', symbol: 'AAPL', price: '185.5', quantity: '3', currency: 'USD' });
+  const other = order({ orderId: 'ord-jp-1', symbol: 'AAPL', currency: 'JPY' });
+  fake.reply(ORDERS, { body: page([us, other, order()]) });
+  const open = await ops.openOrders(ctx());
+  assert.deepEqual(open.orders.map((o) => [o.orderNo, o.code, o.orderPrice, o.currency]), [['ord-us-1', 'AAPL', 185.5, 'USD'], ['ord-made-up-1', '005930', 70000, undefined]]);
+  fake.reply(`${ORDERS}/ord-us-1`, { body: { result: us } });
+  assert.deepEqual(await ops.orderStatus(ctx(), 'ord-us-1', 'aapl'), {
+    orderNo: 'ord-us-1', code: 'AAPL', status: 'open', brokerStatus: 'PENDING', orderQty: 3, filledQty: 0, remainingQty: 3, filledPrice: null, currency: 'USD',
+  });
+  fake.reply(`${ORDERS}/ord-jp-1`, { body: { result: other } });
+  assert.equal((await ops.orderStatus(ctx(), 'ord-jp-1', 'AAPL')).status, 'notFound');
 });

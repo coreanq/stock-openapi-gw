@@ -86,6 +86,8 @@ export interface Broker<C = unknown> {
   dropUser(userId: string): void;
   /** 기능마다 됨·안 됨·일부 값만 됨. 표에서 false 인 기능은 ops 에 없어도 된다 */
   readonly features: FeatureTable;
+  /** 미국 종목(티커)을 받는 기능들. 없으면 어느 기능도 받지 않는다 (GET /api/me 의 usFeatures) */
+  readonly usFeatures?: readonly Feature[];
   readonly ops: Partial<Ops<C>>;
   /** 이 증권사 사용자가 동의하는 책임 고지 */
   readonly notice: Notice;
